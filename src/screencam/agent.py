@@ -21,6 +21,7 @@ from .control import ControlClient
 log = logging.getLogger("screencam.agent")
 
 HEARTBEAT_SECONDS = 5.0
+MAX_FAILURES = 3
 
 
 def run_agent(argv=None) -> int:
@@ -57,8 +58,14 @@ def run_agent(argv=None) -> int:
 
     def _hb():
         # reenvia o estado atual periodicamente (mantem a sessao viva no agregador)
+        failures = 0
         while not stop.wait(HEARTBEAT_SECONDS):
-            client.report_activity(agent.activity.active)
+            failures = 0 if client.report_activity(agent.activity.active) else failures + 1
+            if failures >= MAX_FAILURES:
+                # o servico morreu ou foi reiniciado (novo token): ele lanca outro agente, e dois
+                # agentes disputariam o mesmo canal de video
+                log.warning("Servico nao responde; encerrando este agente")
+                stop.set()
 
     threading.Thread(target=_hb, name="agent-heartbeat", daemon=True).start()
 

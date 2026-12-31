@@ -281,6 +281,7 @@ class _ManagedProcess:
                 self._stop.wait(backoff)
                 backoff = min(backoff * 2, 30)
                 continue
+            winapi.die_with_parent(proc)
             with self._lock:
                 self.proc = proc
             threading.Thread(target=self._pipe_log, args=(proc.stderr, logging.WARNING),

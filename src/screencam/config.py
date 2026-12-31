@@ -14,7 +14,7 @@ from pathlib import Path
 log = logging.getLogger(__name__)
 
 APP_NAME = "ScreenCamONVIF"
-APP_VERSION = "1.7.0"
+APP_VERSION = "1.7.1"
 
 
 def program_data_dir() -> Path:

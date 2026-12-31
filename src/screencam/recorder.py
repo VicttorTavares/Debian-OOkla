@@ -50,6 +50,7 @@ class LocalRecorder:
                 self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                                              stderr=subprocess.DEVNULL,
                                              creationflags=winapi.no_window_flags())
+                winapi.die_with_parent(self.proc)
                 log.info("Gravacao local iniciada em %s", day_dir)
             except Exception as exc:
                 log.error("Falha ao iniciar gravacao local: %s", exc)
