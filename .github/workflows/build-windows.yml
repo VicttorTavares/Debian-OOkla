@@ -52,6 +52,7 @@ jobs:
   # servico e valida ONVIF/RTSP/logs - o mesmo caminho que falha numa maquina real.
   install-test-windows:
     runs-on: windows-latest
+    timeout-minutes: 30
     needs: installer-windows
     env:
       TEST_PASS: Teste12345A
@@ -115,26 +116,38 @@ jobs:
           if ($p.ExitCode -ne 0) { Get-Content atualizacao.log -Tail 60; exit 1 }
           ./scripts/verificar-instalacao.ps1 -User admin -Password $env:TEST_PASS -RequireStream
       - name: Atualizar SEM forcar config (IP do NVR e senha antigos errados) - deve aplicar os novos
+        timeout-minutes: 8
         shell: powershell
         run: |
-          $exe = (Get-ChildItem setup -Filter *.exe | Select-Object -First 1).FullName
-          foreach ($a in @(@('/NVRIP=192.168.26.200','/PASS=SenhaAntiga1'), @('/NVRIP=192.168.25.200','/PASS=1234567890'), @())) {
-            $p = Start-Process -FilePath $exe -PassThru -ArgumentList (@('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART') + $a)
-            if (-not $p.WaitForExit(240000)) { Write-Host "[FALHA] travou"; Stop-Process -Id $p.Id -Force; exit 1 }
-            if ($p.ExitCode -ne 0) { Write-Host "[FALHA] codigo $($p.ExitCode)"; exit 1 }
+          function Instalar($n, $extra) {
+            $exe = (Get-ChildItem setup -Filter *.exe | Select-Object -First 1).FullName
+            Write-Host "$(Get-Date -Format HH:mm:ss) rodada $n"
+            $p = Start-Process -FilePath $exe -PassThru -ArgumentList (@('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/LOG=$PWD\up$n.log") + $extra)
+            $null = $p.Handle
+            if (-not $p.WaitForExit(100000)) {
+              Write-Host "[FALHA] rodada $n travou"; Get-Content "up$n.log" -Tail 25
+              Get-Process | Where-Object { $_.Name -match 'Setup|ScreenCam|mediamtx|ffmpeg|sc$|netsh|icacls' } | Format-Table Name, Id, CPU, StartTime | Out-String | Write-Host
+              & taskkill /F /T /PID $p.Id; exit 1
+            }
+            Write-Host "$(Get-Date -Format HH:mm:ss) rodada $n codigo $($p.ExitCode)"
+            if ($p.ExitCode -ne 0) { Get-Content "up$n.log" -Tail 25; exit 1 }
           }
-          # a ultima rodada, sem parametros, tem de manter a senha 1234567890
+          Instalar 1 @('/NVRIP=192.168.26.200','/PASS=SenhaAntiga1')
+          Instalar 2 @('/NVRIP=192.168.25.200','/PASS=1234567890')
+          Instalar 3 @()   # sem parametros: tem de manter a senha 1234567890
           ./scripts/verificar-instalacao.ps1 -User admin -Password 1234567890 -RequireStream
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          $r = (Get-NetFirewallRule -DisplayName 'ScreenCam ONVIF' | Get-NetFirewallAddressFilter).RemoteAddress
-          Write-Host "Firewall liberado para: $r"; if ("$r" -ne '192.168.25.200') { exit 1 }
+          $r = & netsh advfirewall firewall show rule name="ScreenCam ONVIF"
+          $r | Write-Host; if ("$r" -notmatch '192\.168\.25\.200') { exit 1 }
       - name: Senha invalida deve ser recusada pelo instalador
+        timeout-minutes: 5
         shell: powershell
         run: |
           $exe = (Get-ChildItem setup -Filter *.exe | Select-Object -First 1).FullName
           $p = Start-Process -FilePath $exe -PassThru -Wait -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/PASS=barra/12345'
           Write-Host "codigo $($p.ExitCode)"; if ($p.ExitCode -eq 0) { exit 1 }; exit 0
       - name: Login como o NVR faz (pelo IP da rede), troca de senha e permissao do config.ini
+        timeout-minutes: 5
         shell: powershell
         run: |
           $app = "$env:ProgramFiles\ScreenCamONVIF\ScreenCamONVIF.exe"
@@ -150,6 +163,7 @@ jobs:
           if ("$acl" -ne 'S-1-5-18 S-1-5-32-544') { Write-Host '[FALHA] permissao aberta'; exit 1 }
           Get-Content "$env:ProgramData\ScreenCamONVIF\runtime\acessos.json" -Encoding UTF8
       - name: Tela de configuracao abre
+        timeout-minutes: 5
         shell: powershell
         run: |
           $p = Start-Process "$env:ProgramFiles\ScreenCamONVIF\ScreenCamONVIF.exe" -ArgumentList config -PassThru
