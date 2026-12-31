@@ -273,3 +273,13 @@ def test_real_rtsp_login(video):
     log = video.ctx.access.entries()
     assert any(e["service"] == "VIDEO" and e["ok"] for e in log), log
     assert any(e["service"] == "VIDEO" and "senha incorretos" in e["reason"] for e in log), log
+
+
+def test_agent_accepts_token_starting_with_dash(tmp_path, capsys):
+    """Token "-abc" fazia o agente sair com erro de argumento: login ok no NVR, mas sem video."""
+    from pathlib import Path
+    from screencam.agent import run_agent
+    from screencam.service import agent_args
+    # passa pela leitura dos argumentos e para no payload inexistente (codigo 2, sem mensagem de uso)
+    assert run_agent(agent_args("http://127.0.0.1:1", "-abc", 2, Path(tmp_path / "nao-existe.json"))) == 2
+    assert "expected one argument" not in capsys.readouterr().err

@@ -39,6 +39,12 @@ def write_agent_payload(cfg: Config) -> Path:
     return path
 
 
+def agent_args(endpoint: str, token: str, sid: int, payload: Path) -> list[str]:
+    """Usa ``--opcao=valor``: um valor iniciado por "-" seria lido como outra opção e o agente
+    encerraria (câmera com login correto e sem vídeo)."""
+    return [f"--control={endpoint}", f"--token={token}", f"--session={sid}", f"--payload={payload}"]
+
+
 class ServiceRunner:
     """Une ServerCore + SessionManager. Reutilizável pelo serviço e pelo modo console do serviço."""
 
@@ -61,8 +67,7 @@ class ServiceRunner:
         token = self.core.control_token
 
         def agent_argv(sid: int) -> list[str]:
-            return agent_base_argv() + ["--control", endpoint, "--token", token,
-                                        "--session", str(sid), "--payload", str(payload_path)]
+            return agent_base_argv() + agent_args(endpoint, token, sid, payload_path)
 
         if sys.platform == "win32":
             from .sessions import SessionManager, make_windows_backend

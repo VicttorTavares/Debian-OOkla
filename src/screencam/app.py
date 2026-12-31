@@ -66,7 +66,7 @@ class ServerCore:
 
     def __init__(self, cfg: Config, control_token: str | None = None):
         self.cfg = cfg
-        self.control_token = control_token or secrets.token_urlsafe(16)
+        self.control_token = control_token or secrets.token_hex(16)
         self.paused = False
         self._geometry = compute_geometry(cfg)
 
