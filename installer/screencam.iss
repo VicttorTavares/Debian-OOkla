@@ -3,7 +3,7 @@
 
 #define AppName "ScreenCam ONVIF"
 #ifndef AppVersion
-  #define AppVersion "1.7.0"
+  #define AppVersion "1.7.1"
 #endif
 #define AppExe "ScreenCamONVIF.exe"
 #define DataDir "{commonappdata}\ScreenCamONVIF"
@@ -26,7 +26,9 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=admin
 WizardStyle=modern
-CloseApplications=force
+; Nao usar "force": nos testes repetidos, maquinas paravam de responder durante a atualizacao
+; com o fechamento forcado do Restart Manager. PrepareToInstall para so o que e nosso.
+CloseApplications=no
 MinVersion=10.0
 
 [Languages]
@@ -253,7 +255,24 @@ begin
   end;
 end;
 
+{ O arquivo pode ser substituido? (um .exe em execucao recusa abertura para escrita) }
+function CanReplace(const Name: String): Boolean;
+var
+  F: TFileStream;
+begin
+  Result := True;
+  if not FileExists(ExpandConstant(Name)) then Exit;
+  try
+    F := TFileStream.Create(ExpandConstant(Name), fmOpenReadWrite or fmShareExclusive);
+    F.Free;
+  except
+    Result := False;
+  end;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  i: Integer;
 begin
   Result := InputError;
   if Result <> '' then Exit;
@@ -262,6 +281,17 @@ begin
   Sleep(2500);
   RunQuiet(ExpandConstant('{sys}\taskkill.exe'), '/F /IM mediamtx.exe');
   RunQuiet(ExpandConstant('{sys}\taskkill.exe'), '/F /IM {#AppExe}');
+  { So o ffmpeg desta pasta: o usuario pode ter outro }
+  RunQuiet(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    '-NoProfile -Command "Get-Process ffmpeg -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq ''' +
+    ExpandConstant('{app}\ffmpeg.exe') + ''' } | Stop-Process -Force"');
+  for i := 1 to 20 do
+  begin
+    if CanReplace('{app}\ffmpeg.exe') and CanReplace('{app}\mediamtx.exe') and CanReplace('{app}\{#AppExe}') then
+      Exit;
+    Sleep(500);
+  end;
+  Result := 'Os programas do ScreenCam ainda estao em uso. Reinicie o computador e instale de novo.';
 end;
 
 procedure WriteNewConfig;

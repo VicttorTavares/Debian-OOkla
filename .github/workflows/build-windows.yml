@@ -162,6 +162,18 @@ jobs:
           Write-Host "Quem le o config.ini: $acl"
           if ("$acl" -ne 'S-1-5-18 S-1-5-32-544') { Write-Host '[FALHA] permissao aberta'; exit 1 }
           Get-Content "$env:ProgramData\ScreenCamONVIF\runtime\acessos.json" -Encoding UTF8
+      - name: Matar o servico a forca nao deixa ffmpeg/mediamtx orfaos e o video volta
+        timeout-minutes: 5
+        shell: powershell
+        run: |
+          function Contar { "$(@(Get-Process ffmpeg -EA 0).Count) $(@(Get-Process mediamtx -EA 0).Count)" }
+          $antes = Contar; Write-Host "antes: $antes"; if ($antes -ne '1 1') { exit 1 }
+          & taskkill /F /IM ScreenCamONVIF.exe; Start-Sleep -Seconds 2
+          $o = Contar; Write-Host "logo apos matar: $o"
+          if ($o -ne '0 0') { Write-Host '[FALHA] sobraram processos orfaos'; exit 1 }
+          Start-Sleep -Seconds 12   # o Windows reinicia o servico sozinho
+          & "$env:ProgramFiles\ScreenCamONVIF\ScreenCamONVIF.exe" test-camera --require-video; if ($LASTEXITCODE -ne 0) { exit 1 }
+          $d = Contar; Write-Host "depois: $d"; if ($d -ne '1 1') { exit 1 }
       - name: Tela de configuracao abre
         timeout-minutes: 5
         shell: powershell

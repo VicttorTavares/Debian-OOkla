@@ -1,6 +1,6 @@
 # ScreenCam ONVIF — Guia de instalação e solução de problemas
 
-Versão do guia: 1.7.0 · Público: técnico que instala o programa em cada computador.
+Versão do guia: 1.7.1 · Público: técnico que instala o programa em cada computador.
 
 O ScreenCam ONVIF faz o computador aparecer para o gravador (NVR) como uma **câmera IP ONVIF**:
 a tela e o áudio vão para o NVR, que grava quando há atividade (mouse/teclado). Roda como
@@ -63,7 +63,7 @@ Sem tela: `ScreenCamONVIF.exe configure`, `test-camera` e `register-nvr` (use `-
 Em um Prompt/PowerShell **como administrador**, na pasta do instalador:
 
 ```
-.\ScreenCamONVIF-Setup-1.7.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NVRIP=192.168.25.200 /USER=admin /PASS=<10-caracteres> /ONVIFPORT=80
+.\ScreenCamONVIF-Setup-1.7.1.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NVRIP=192.168.25.200 /USER=admin /PASS=<10-caracteres> /ONVIFPORT=80
 ```
 
 | Parâmetro | Função | Padrão |
@@ -244,6 +244,9 @@ serviço morria com porta ocupada pelo IIS; instalador travava no modo silencios
 Na 1.7.0: atualização ignorava senha e IP novos; IP do NVR errado aparecia como senha errada; senha com `%`, `/` ou acento
 derrubava o vídeo; porta RTSP alternativa ímpar impedia o vídeo; `config.ini` perdia a permissão restrita ao cifrar a senha;
 senha ilegível era tratada como senha vazia válida. O login RTSP agora é testado com o MediaMTX real.
+
+Na 1.7.1: atualizar com a captura rodando podia travar o Windows (fechamento forçado feito pelo instalador), e um
+`ffmpeg` antigo podia continuar rodando e disputar o canal de vídeo.
 
 **Ainda não validado:** o cadastro pela API do Hikvision (testado só com gravador simulado), cadastro em um NVR Hikvision/Intelbras **físico** (a esteira não tem gravador), e
 captura com GPU/placa de áudio reais. Ao instalar no primeiro NVR real, registre aqui o modelo/firmware e o resultado.
