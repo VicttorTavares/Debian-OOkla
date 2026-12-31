@@ -3,7 +3,7 @@
 
 #define AppName "ScreenCam ONVIF"
 #ifndef AppVersion
-  #define AppVersion "1.6.0"
+  #define AppVersion "1.7.0"
 #endif
 #define AppExe "ScreenCamONVIF.exe"
 #define DataDir "{commonappdata}\ScreenCamONVIF"
@@ -51,6 +51,7 @@ Name: "{#DataDir}\recordings"
 Name: "{#DataDir}\runtime"; Permissions: users-readexec
 
 [Icons]
+Name: "{group}\Configurar camera e NVR"; Filename: "{app}\{#AppExe}"; Parameters: "config"
 ; Atalhos administrativos (o programa roda como servico; nao ha janela para o usuario comum)
 Name: "{group}\Reparar e diagnosticar (admin)"; Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -File ""{app}\tools\reparar.ps1"""
 Name: "{group}\Guia de instalacao"; Filename: "{sys}\notepad.exe"; Parameters: """{app}\docs\GUIA-DE-INSTALACAO.md"""
@@ -62,6 +63,7 @@ Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""ScreenCam ONVIF RTSP"""; Flags: runhidden; Tasks: firewall
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""ScreenCam ONVIF"" dir=in action=allow program=""{app}\{#AppExe}"" enable=yes profile=any remoteip={code:GetFirewallScope}"; Flags: runhidden; Tasks: firewall
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""ScreenCam ONVIF RTSP"" dir=in action=allow program=""{app}\mediamtx.exe"" enable=yes profile=any remoteip={code:GetFirewallScope}"; Flags: runhidden; Tasks: firewall
+Filename: "{app}\{#AppExe}"; Parameters: "config"; Description: "Abrir a tela de configuracao (testar o login e cadastrar no NVR)"; Flags: postinstall nowait skipifsilent runascurrentuser
 
 [UninstallRun]
 Filename: "{app}\{#AppExe}"; Parameters: "uninstall-service"; Flags: runhidden waituntilterminated; RunOnceId: "SvcRemove"
@@ -71,18 +73,16 @@ Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=
 
 [Code]
 const
-  F_NAME = 0;
-  F_USER = 1;
-  F_PASS = 2;
-  F_CONFIRM = 3;
-  F_NVRIP = 4;
-  F_ONVIF = 5;
-  F_RTSP = 6;
+  F_USER = 0;
+  F_PASS = 1;
+  F_CONFIRM = 2;
+  F_NVRIP = 3;
+  F_ONVIF = 4;
 
 var
   CfgPage: TInputQueryWizardPage;
-  ArPage: TInputQueryWizardPage;
   ServiceOk: Boolean;
+  DeviceName, RtspPort: String;  { fora da tela: /NAME= e /RTSPPORT= }
 
 { Le parametros de linha de comando no formato /NOME=valor (instalacao silenciosa) }
 function GetCmdParam(const Name, Default: String): String;
@@ -132,10 +132,16 @@ begin
   Result := ExpandConstant('{#DataDir}\config.ini');
 end;
 
-{ Registro ativo habilitado quando ha IP do NVR e porta de registro informados }
-function ArEnabled: Boolean;
+{ Valor atual do config.ini (atualizacao) ou o padrao }
+function Current(const Section, Key, Default: String): String;
 begin
-  Result := (Trim(CfgPage.Values[F_NVRIP]) <> '') and (Trim(ArPage.Values[0]) <> '');
+  Result := Trim(GetIniString(Section, Key, Default, ConfigFile));
+end;
+
+{ Atualizacao mantendo o config.ini existente (altera so os campos da tela) }
+function KeepConfig: Boolean;
+begin
+  Result := FileExists(ConfigFile) and (not ForceConfig);
 end;
 
 { Escopo do firewall: so o IP do NVR, ou toda a sub-rede local se vazio }
@@ -172,121 +178,84 @@ begin
 end;
 
 procedure InitializeWizard;
+var
+  Dica: String;
 begin
+  Dica := '';
+  if KeepConfig then
+    Dica := ' Ja existe uma configuracao: confira os dados; deixe a senha em branco para manter a atual.';
   CfgPage := CreateInputQueryPage(wpSelectTasks,
     'Configuracao da camera ONVIF',
     'Dados que o NVR usara para adicionar este computador',
-    'O NVR enxergara este computador como uma camera IP. Defina usuario e senha ' +
-    '(serao pedidos ao adicionar a camera no NVR). A senha deve ter 10 caracteres.');
-  CfgPage.Add('Nome do dispositivo ({computer} = nome do PC):', False);
-  CfgPage.Add('Usuario ONVIF/RTSP:', False);
-  CfgPage.Add('Senha (10 caracteres):', True);
+    'Defina o usuario e a senha DESTA CAMERA (nao os do gravador). Digite os mesmos no NVR. ' +
+    'Senha de 10 a 16 caracteres, sem acentos nem espacos.' + Dica);
+  CfgPage.Add('Usuario da camera:', False);
+  CfgPage.Add('Senha da camera:', True);
   CfgPage.Add('Confirmar senha:', True);
-  CfgPage.Add('IP do NVR/gravador (opcional; restringe o acesso a ele):', False);
-  CfgPage.Add('Porta ONVIF (informe esta porta como "gerenciamento" no NVR):', False);
-  CfgPage.Add('Porta RTSP:', False);
-  { Valores padrao; podem ser sobrescritos por /NAME= /USER= /PASS= /NVRIP= /ONVIFPORT= /RTSPPORT= }
-  CfgPage.Values[F_NAME] := GetCmdParam('/NAME', 'ScreenCam-{computer}');
-  CfgPage.Values[F_USER] := GetCmdParam('/USER', 'admin');
+  CfgPage.Add('IP do NVR/gravador (opcional; libera o firewall so para ele):', False);
+  CfgPage.Add('Porta ONVIF ("Porta de gerenciamento" no NVR):', False);
+  { Parametros: /NAME= /USER= /PASS= /NVRIP= /ONVIFPORT= /RTSPPORT= }
+  DeviceName := GetCmdParam('/NAME', Current('device', 'name', 'ScreenCam-{computer}'));
+  CfgPage.Values[F_USER] := GetCmdParam('/USER', Current('auth', 'username', 'admin'));
   CfgPage.Values[F_PASS] := GetCmdParam('/PASS', '');
   CfgPage.Values[F_CONFIRM] := GetCmdParam('/PASS', '');
-  CfgPage.Values[F_NVRIP] := GetCmdParam('/NVRIP', '');
-  CfgPage.Values[F_ONVIF] := GetCmdParam('/ONVIFPORT', '8000');
-  CfgPage.Values[F_RTSP] := GetCmdParam('/RTSPPORT', '8554');
-
-  ArPage := CreateInputQueryPage(CfgPage.ID,
-    'Registro ativo no NVR (opcional)',
-    'Use apenas se a busca automatica nao encontrar a camera',
-    'Se o NVR e o computador estao em sub-redes diferentes (ex.: 192.168.25.x e ' +
-    '192.168.26.x) ou ha NAT, a busca automatica falha. Neste caso o dispositivo ' +
-    'pode CONECTAR no NVR (tela "End. servidor / ID dispositivo"). Deixe a porta em ' +
-    'branco para nao usar. (Recurso experimental; confira o IP do NVR na tela anterior.)');
-  ArPage.Add('Porta do Registro Automatico no NVR (em branco = nao usar):', False);
-  ArPage.Add('ID do dispositivo (no NVR):', False);
-  ArPage.Add('Usuario no NVR (opcional):', False);
-  ArPage.Add('Senha no NVR (opcional):', True);
-  ArPage.Values[0] := GetCmdParam('/ARPORT', '');
-  ArPage.Values[1] := GetCmdParam('/ARDEVID', '1');
-  ArPage.Values[2] := GetCmdParam('/ARUSER', '');
-  ArPage.Values[3] := GetCmdParam('/ARPASS', '');
+  CfgPage.Values[F_NVRIP] := GetCmdParam('/NVRIP', Current('network', 'nvr_ip', ''));
+  CfgPage.Values[F_ONVIF] := GetCmdParam('/ONVIFPORT', Current('network', 'onvif_port', '80'));
+  RtspPort := GetCmdParam('/RTSPPORT', Current('network', 'rtsp_port', '8554'));
 end;
 
-function ShouldSkipPage(PageID: Integer): Boolean;
+{ So caracteres que o NVR, o config.ini e o servidor de video aceitam }
+function ValidCredential(const S: String): Boolean;
+var
+  i: Integer;
 begin
-  { Em atualizacoes, mantem a configuracao existente }
-  Result := ((PageID = CfgPage.ID) or (PageID = ArPage.ID)) and FileExists(ConfigFile) and (not ForceConfig);
+  Result := S <> '';
+  for i := 1 to Length(S) do
+    if Pos(S[i], 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!$()*+.<=>[]^_-{}@&') = 0 then
+      Result := False;
+end;
+
+{ Mensagem de erro dos dados informados, ou vazio. Usada na tela e no modo silencioso }
+function InputError: String;
+var
+  P1, P2: Integer;
+  Pass: String;
+begin
+  Result := '';
+  Pass := CfgPage.Values[F_PASS];
+  P1 := StrToIntDef(Trim(CfgPage.Values[F_ONVIF]), 0);
+  P2 := StrToIntDef(Trim(RtspPort), 0);
+  if not ValidCredential(Trim(CfgPage.Values[F_USER])) then
+    Result := 'Usuario invalido: use letras sem acento e numeros, sem espacos.'
+  else if Pass <> CfgPage.Values[F_CONFIRM] then
+    Result := 'A senha e a confirmacao nao coincidem.'
+  else if ((Pass <> '') or (not KeepConfig)) and ((Length(Pass) < 10) or (Length(Pass) > 16)) then
+    Result := 'A senha deve ter de 10 a 16 caracteres (parametro /PASS=).'
+  else if (Pass <> '') and (not ValidCredential(Pass)) then
+    Result := 'Senha invalida: use letras sem acento, numeros e ! $ ( ) * + . _ - @ & (sem espacos).'
+  else if (Trim(CfgPage.Values[F_NVRIP]) <> '') and (not IsValidIPv4(Trim(CfgPage.Values[F_NVRIP]))) then
+    Result := 'IP do NVR invalido. Use um IPv4 como 192.168.25.200, ou deixe em branco.'
+  else if (P1 < 1) or (P1 > 65535) or (P2 < 1) or (P2 > 65535) or (P1 = P2) then
+    Result := 'Portas invalidas.';
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
 var
-  P1, P2: Integer;
+  Erro: String;
 begin
   Result := True;
   if CurPageID = CfgPage.ID then
   begin
-    P1 := StrToIntDef(CfgPage.Values[F_ONVIF], 0);
-    P2 := StrToIntDef(CfgPage.Values[F_RTSP], 0);
-    if Trim(CfgPage.Values[F_USER]) = '' then
-    begin
-      MsgBox('Informe o usuario.', mbError, MB_OK);
-      Result := False;
-    end
-    else if Length(CfgPage.Values[F_PASS]) < 10 then
-    begin
-      MsgBox('A senha deve ter 10 caracteres (exigencia do gravador).', mbError, MB_OK);
-      Result := False;
-    end
-    else if CfgPage.Values[F_PASS] <> CfgPage.Values[F_CONFIRM] then
-    begin
-      MsgBox('A senha e a confirmacao nao coincidem.', mbError, MB_OK);
-      Result := False;
-    end
-    else if (Pos(';', CfgPage.Values[F_PASS]) > 0) or (Pos('#', CfgPage.Values[F_PASS]) > 0) then
-    begin
-      MsgBox('A senha nao pode conter ";" nem "#".', mbError, MB_OK);
-      Result := False;
-    end
-    else if (Trim(CfgPage.Values[F_NVRIP]) <> '') and (not IsValidIPv4(Trim(CfgPage.Values[F_NVRIP]))) then
-    begin
-      MsgBox('IP do NVR invalido. Use um IPv4 como 192.168.1.50, ou deixe em branco.', mbError, MB_OK);
-      Result := False;
-    end
-    else if (P1 < 1) or (P1 > 65535) or (P2 < 1) or (P2 > 65535) or (P1 = P2) then
-    begin
-      MsgBox('Portas invalidas.', mbError, MB_OK);
-      Result := False;
-    end;
-  end
-  else if CurPageID = ArPage.ID then
-  begin
-    if Trim(ArPage.Values[0]) <> '' then
-    begin
-      P1 := StrToIntDef(Trim(ArPage.Values[0]), 0);
-      if (P1 < 1) or (P1 > 65535) then
-      begin
-        MsgBox('Porta do Registro Automatico invalida (ou deixe em branco).', mbError, MB_OK);
-        Result := False;
-      end
-      else if Trim(CfgPage.Values[F_NVRIP]) = '' then
-      begin
-        MsgBox('Para usar o registro ativo, informe o IP do NVR na tela anterior.', mbError, MB_OK);
-        Result := False;
-      end;
-    end;
+    Erro := InputError;
+    Result := Erro = '';
+    if not Result then
+      SuppressibleMsgBox(Erro, mbError, MB_OK, IDOK);
   end;
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
-  Result := '';
-  { No modo silencioso as validacoes das paginas nao rodam: valida aqui }
-  if WizardSilent and ((not FileExists(ConfigFile)) or ForceConfig) then
-  begin
-    if Length(CfgPage.Values[F_PASS]) < 10 then
-      Result := 'Informe /PASS= com 10 caracteres (exigencia do gravador).'
-    else if (Trim(CfgPage.Values[F_NVRIP]) <> '') and (not IsValidIPv4(Trim(CfgPage.Values[F_NVRIP]))) then
-      Result := 'Valor invalido em /NVRIP= (use um IPv4, ex.: 192.168.25.200).';
-  end;
+  Result := InputError;
   if Result <> '' then Exit;
   { Libera os arquivos: para o servico e processos antes de atualizar/reinstalar }
   RunQuiet(ExpandConstant('{sys}\sc.exe'), 'stop ScreenCamONVIF');
@@ -295,44 +264,45 @@ begin
   RunQuiet(ExpandConstant('{sys}\taskkill.exe'), '/F /IM {#AppExe}');
 end;
 
-procedure CurStepChanged(CurStep: TSetupStep);
+procedure WriteNewConfig;
 var
   S: AnsiString;
   T: String;
 begin
-  if (CurStep = ssPostInstall) and ((not FileExists(ConfigFile)) or ForceConfig) then
+  if LoadStringFromFile(ExpandConstant('{app}\config.template.ini'), S) then
   begin
-    if LoadStringFromFile(ExpandConstant('{app}\config.template.ini'), S) then
-    begin
-      T := String(S);
-      StringChangeEx(T, '@NAME@', CfgPage.Values[F_NAME], True);
-      StringChangeEx(T, '@USER@', Trim(CfgPage.Values[F_USER]), True);
-      StringChangeEx(T, '@PASS@', CfgPage.Values[F_PASS], True);
-      StringChangeEx(T, '@NVR_IP@', Trim(CfgPage.Values[F_NVRIP]), True);
-      StringChangeEx(T, '@ONVIF_PORT@', CfgPage.Values[F_ONVIF], True);
-      StringChangeEx(T, '@RTSP_PORT@', CfgPage.Values[F_RTSP], True);
-      { registro ativo no NVR }
-      if ArEnabled then
-        StringChangeEx(T, '@AR_ENABLED@', 'true', True)
-      else
-        StringChangeEx(T, '@AR_ENABLED@', 'false', True);
-      StringChangeEx(T, '@AR_SERVER@', Trim(CfgPage.Values[F_NVRIP]), True);
-      if Trim(ArPage.Values[0]) <> '' then
-        StringChangeEx(T, '@AR_PORT@', Trim(ArPage.Values[0]), True)
-      else
-        StringChangeEx(T, '@AR_PORT@', '7000', True);
-      if Trim(ArPage.Values[1]) <> '' then
-        StringChangeEx(T, '@AR_DEVID@', Trim(ArPage.Values[1]), True)
-      else
-        StringChangeEx(T, '@AR_DEVID@', '1', True);
-      StringChangeEx(T, '@AR_USER@', Trim(ArPage.Values[2]), True);
-      StringChangeEx(T, '@AR_PASS@', ArPage.Values[3], True);
-      SaveStringToFile(ConfigFile, AnsiString(T), False);
-    end;
+    T := String(S);
+    StringChangeEx(T, '@NAME@', DeviceName, True);
+    StringChangeEx(T, '@USER@', Trim(CfgPage.Values[F_USER]), True);
+    StringChangeEx(T, '@PASS@', CfgPage.Values[F_PASS], True);
+    StringChangeEx(T, '@NVR_IP@', Trim(CfgPage.Values[F_NVRIP]), True);
+    StringChangeEx(T, '@ONVIF_PORT@', Trim(CfgPage.Values[F_ONVIF]), True);
+    StringChangeEx(T, '@RTSP_PORT@', Trim(RtspPort), True);
+    SaveStringToFile(ConfigFile, AnsiString(T), False);
   end;
+end;
+
+{ Atualizacao: aplica o que esta na tela, preservando as demais opcoes do arquivo }
+procedure UpdateConfig;
+begin
+  SetIniString('device', 'name', DeviceName, ConfigFile);
+  SetIniString('auth', 'username', Trim(CfgPage.Values[F_USER]), ConfigFile);
+  if CfgPage.Values[F_PASS] <> '' then
+    SetIniString('auth', 'password', CfgPage.Values[F_PASS], ConfigFile);
+  SetIniString('network', 'nvr_ip', Trim(CfgPage.Values[F_NVRIP]), ConfigFile);
+  SetIniString('network', 'onvif_port', Trim(CfgPage.Values[F_ONVIF]), ConfigFile);
+  SetIniString('network', 'rtsp_port', Trim(RtspPort), ConfigFile);
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
   if CurStep = ssPostInstall then
   begin
-    { config.ini contem a senha do NVR: so SYSTEM e Administradores leem }
+    if KeepConfig then
+      UpdateConfig
+    else
+      WriteNewConfig;
+    { config.ini contem a senha da camera: so SYSTEM e Administradores leem }
     RunQuiet(ExpandConstant('{sys}\icacls.exe'),
       '"' + ConfigFile + '" /inheritance:r /grant:r "*S-1-5-18:F" "*S-1-5-32-544:F"');
     RunApp('protect-config');

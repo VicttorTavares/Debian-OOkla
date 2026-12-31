@@ -16,7 +16,14 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install numpy pillow pytest onvif-zeep-async
-      - run: python -m pytest -q tests
+      - name: MediaMTX e FFmpeg reais (teste de login RTSP)
+        run: |
+          sudo apt-get install -y -q ffmpeg
+          V=$(grep -oP 'MediaMtxVersion = "\K[^"]+' scripts/build.ps1)
+          mkdir -p vendor && curl -fsSL --retry 5 "https://github.com/bluenviron/mediamtx/releases/download/$V/mediamtx_${V}_linux_amd64.tar.gz" | tar xz -C vendor mediamtx
+      - run: python -m pytest -q -rs tests
+        env:
+          REQUIRE_MEDIAMTX: "1"
 
   installer-windows:
     runs-on: windows-latest
@@ -107,6 +114,50 @@ jobs:
           Write-Host "Atualizacao: codigo $($p.ExitCode)"
           if ($p.ExitCode -ne 0) { Get-Content atualizacao.log -Tail 60; exit 1 }
           ./scripts/verificar-instalacao.ps1 -User admin -Password $env:TEST_PASS -RequireStream
+      - name: Atualizar SEM forcar config (IP do NVR e senha antigos errados) - deve aplicar os novos
+        shell: powershell
+        run: |
+          $exe = (Get-ChildItem setup -Filter *.exe | Select-Object -First 1).FullName
+          foreach ($a in @(@('/NVRIP=192.168.26.200','/PASS=SenhaAntiga1'), @('/NVRIP=192.168.25.200','/PASS=1234567890'), @())) {
+            $p = Start-Process -FilePath $exe -PassThru -ArgumentList (@('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART') + $a)
+            if (-not $p.WaitForExit(240000)) { Write-Host "[FALHA] travou"; Stop-Process -Id $p.Id -Force; exit 1 }
+            if ($p.ExitCode -ne 0) { Write-Host "[FALHA] codigo $($p.ExitCode)"; exit 1 }
+          }
+          # a ultima rodada, sem parametros, tem de manter a senha 1234567890
+          ./scripts/verificar-instalacao.ps1 -User admin -Password 1234567890 -RequireStream
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $r = (Get-NetFirewallRule -DisplayName 'ScreenCam ONVIF' | Get-NetFirewallAddressFilter).RemoteAddress
+          Write-Host "Firewall liberado para: $r"; if ("$r" -ne '192.168.25.200') { exit 1 }
+      - name: Senha invalida deve ser recusada pelo instalador
+        shell: powershell
+        run: |
+          $exe = (Get-ChildItem setup -Filter *.exe | Select-Object -First 1).FullName
+          $p = Start-Process -FilePath $exe -PassThru -Wait -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/PASS=barra/12345'
+          Write-Host "codigo $($p.ExitCode)"; if ($p.ExitCode -eq 0) { exit 1 }; exit 0
+      - name: Login como o NVR faz (pelo IP da rede), troca de senha e permissao do config.ini
+        shell: powershell
+        run: |
+          $app = "$env:ProgramFiles\ScreenCamONVIF\ScreenCamONVIF.exe"
+          & $app test-camera --require-video; if ($LASTEXITCODE -ne 0) { exit 1 }
+          'NovaSenha_99' | & $app configure --password-stdin --nvr-ip 192.168.25.200 --port 80 --codec h264
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & $app test-camera --require-video; if ($LASTEXITCODE -ne 0) { exit 1 }
+          & $app status
+          $ini = "$env:ProgramData\ScreenCamONVIF\config.ini"
+          if (Select-String -Path $ini -SimpleMatch 'NovaSenha_99') { Write-Host '[FALHA] senha em texto'; exit 1 }
+          $acl = (Get-Acl $ini).Access | ForEach-Object { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value } | Sort-Object -Unique
+          Write-Host "Quem le o config.ini: $acl"
+          if ("$acl" -ne 'S-1-5-18 S-1-5-32-544') { Write-Host '[FALHA] permissao aberta'; exit 1 }
+          Get-Content "$env:ProgramData\ScreenCamONVIF\runtime\acessos.json" -Encoding UTF8
+      - name: Tela de configuracao abre
+        shell: powershell
+        run: |
+          $p = Start-Process "$env:ProgramFiles\ScreenCamONVIF\ScreenCamONVIF.exe" -ArgumentList config -PassThru
+          Start-Sleep -Seconds 12
+          Add-Type 'using System;using System.Text;using System.Runtime.InteropServices;public class W{public delegate bool P(IntPtr h,IntPtr l);[DllImport("user32.dll")]public static extern bool EnumWindows(P p,IntPtr l);[DllImport("user32.dll",CharSet=CharSet.Unicode)]public static extern int GetWindowText(IntPtr h,StringBuilder s,int n);[DllImport("user32.dll")]public static extern bool IsWindowVisible(IntPtr h);public static string All(){var o=new StringBuilder();EnumWindows((h,l)=>{if(IsWindowVisible(h)){var s=new StringBuilder(300);GetWindowText(h,s,300);if(s.Length>0)o.AppendLine(s.ToString());}return true;},IntPtr.Zero);return o.ToString();}}'
+          $t = [W]::All(); Write-Host $t
+          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+          if ($t -notmatch 'Configurar c') { Write-Host '[FALHA] a tela nao abriu'; exit 1 }
       - name: Reparar com reparar.ps1 (cenario de reinstalacao por cima)
         shell: powershell
         run: ./scripts/reparar.ps1 -NvrIp 192.168.25.200 -User admin -Password $env:TEST_PASS -OnvifPort 80 -NoPause

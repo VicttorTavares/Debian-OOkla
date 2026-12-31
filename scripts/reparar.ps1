@@ -59,7 +59,7 @@ if (-not $Password) {
     $Password = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec))
 }
 if ($Password.Length -lt 10) { Log "ERRO: a senha deve ter 10 caracteres."; Pause-End; exit 2 }
-if ($Password -match '[;#]') { Log "ERRO: a senha nao pode conter ';' nem '#'."; Pause-End; exit 2 }
+if ($Password.Length -gt 16 -or $Password -cnotmatch '^[A-Za-z0-9!$()*+.<=>\[\]^_{}@&-]+$') { Log "ERRO: use de 10 a 16 caracteres: letras sem acento, numeros e ! `$ ( ) * + . _ - @ &"; Pause-End; exit 2 }
 
 # --- instalacao -------------------------------------------------------------
 Step "1. Instalacao"
@@ -120,14 +120,13 @@ if (-not $Installer) {
         $bak = "$cfg.bak-" + (Get-Date -Format "yyyyMMdd-HHmmss")
         # liberar a ACL antes de copiar (arquivo travado so para administradores)
         Copy-Item $cfg $bak -Force
+        & icacls.exe $bak /inheritance:r /grant:r "*S-1-5-18:F" "*S-1-5-32-544:F" | Out-Null
         Log "  Backup do config anterior: $bak"
     }
     $t = Get-Content (Join-Path $appDir "config.template.ini") -Raw
     $map = @{
         '@NAME@' = 'ScreenCam-{computer}'; '@USER@' = $User; '@PASS@' = $Password; '@NVR_IP@' = $NvrIp
         '@ONVIF_PORT@' = "$OnvifPort"; '@RTSP_PORT@' = "$RtspPort"
-        '@AR_ENABLED@' = 'false'; '@AR_SERVER@' = $NvrIp; '@AR_PORT@' = '7000'; '@AR_DEVID@' = '1'
-        '@AR_USER@' = ''; '@AR_PASS@' = ''
     }
     foreach ($k in $map.Keys) { $t = $t.Replace($k, $map[$k]) }
     [IO.File]::WriteAllText($cfg, $t, (New-Object Text.UTF8Encoding($false)))

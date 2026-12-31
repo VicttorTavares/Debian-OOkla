@@ -246,7 +246,8 @@ def install_service(config_path: str | None = None) -> int:
         f"{cls.__module__}.{cls.__name__}", cls._svc_name_, cls._svc_display_name_, **kwargs)
     # reinicia sozinho caso o processo caia
     subprocess.run(["sc", "failure", cls._svc_name_, "reset=", "86400",
-                    "actions=", "restart/5000/restart/5000/restart/10000"], check=False)
+                    "actions=", "restart/5000/restart/5000/restart/10000"],
+                   check=False, capture_output=True, creationflags=0x08000000)
     print(f"Servico '{cls._svc_name_}' instalado.")
     return 0
 

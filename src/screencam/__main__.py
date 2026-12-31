@@ -102,6 +102,21 @@ def main(argv=None) -> int:
     common(sub.add_parser("protect-config", help="cifra a senha do NVR no config.ini (DPAPI)"))
     common(sub.add_parser("doctor", help="diagnostico completo (config, portas, NVR, servico)"))
 
+    sub.add_parser("config", help="abre a tela de configuracao da camera e do NVR")
+    p_cfg = sub.add_parser("configure", help="configura sem tela (senha pela entrada padrao)")
+    p_cfg.add_argument("--nvr-ip")
+    p_cfg.add_argument("--port", type=int, help="porta ONVIF")
+    p_cfg.add_argument("--rtsp-port", type=int)
+    p_cfg.add_argument("--user")
+    p_cfg.add_argument("--codec", choices=("h264", "h265"))
+    p_cfg.add_argument("--password-stdin", action="store_true", help="le a nova senha da entrada padrao")
+    p_test = sub.add_parser("test-camera", help="faz o mesmo login que o NVR fara (ONVIF e video)")
+    p_test.add_argument("--require-video", action="store_true")
+    p_reg = sub.add_parser("register-nvr", help="cadastra este PC no NVR Hikvision (pede a senha do gravador)")
+    p_reg.add_argument("--nvr-ip")
+    p_reg.add_argument("--nvr-port", type=int, default=80, help="porta HTTP do gravador")
+    p_reg.add_argument("--nvr-user", default="admin")
+
     # 'agent' precisa dos argumentos crus
     if argv is None:
         argv = sys.argv[1:]
@@ -134,11 +149,48 @@ def main(argv=None) -> int:
     if args.cmd == "protect-config":
         return _protect_config(args)
 
+    if args.cmd in ("config", "configure", "test-camera", "register-nvr"):
+        return _setup_command(args)
+
     if args.cmd == "doctor":
         from .doctor import run_doctor
         return run_doctor(args.config)
 
     return _service_control(args.cmd, args)
+
+
+def _setup_command(args) -> int:
+    from . import setup
+    from .hikvision import NvrError
+    if args.cmd == "config":
+        if not winapi.ensure_admin(["config"]):
+            return 0  # reaberto com elevacao (ou recusado pelo usuario)
+        winapi.hide_console()
+        winapi.enable_dpi_awareness()
+        from .gui import main as gui_main
+        return gui_main()
+    try:
+        if args.cmd == "configure":
+            s = setup.current_settings()
+            for key, value in (("nvr_ip", args.nvr_ip), ("onvif_port", args.port), ("rtsp_port", args.rtsp_port),
+                               ("username", args.user), ("codec", args.codec)):
+                if value is not None:
+                    s[key] = value
+            if args.password_stdin:
+                s["password"] = sys.stdin.readline().rstrip("\r\n")
+            setup.apply_settings(s)
+        if args.cmd == "register-nvr":
+            import getpass
+            ip = args.nvr_ip or setup.current_settings()["nvr_ip"]
+            pw = getpass.getpass(f"Senha do usuario '{args.nvr_user}' no gravador {ip}: ")
+            return 0 if setup.register_on_nvr(ip, args.nvr_port, args.nvr_user, pw,
+                                              lambda text, tag="": print(text)) else 1
+        items = setup.test_camera(getattr(args, "require_video", False))
+        print(*items, sep="\n")
+        return 1 if any(i.level == "FALHA" for i in items) else 0
+    except (setup.SetupError, NvrError) as exc:
+        print(f"[FALHA] {exc}")
+        return 1
 
 
 def _protect_config(args) -> int:
@@ -196,7 +248,7 @@ def _service_control(cmd: str, args) -> int:
             print(f"Servico {name}: {names.get(state, state)}")
             st = svc.read_status_file()
             if st and state == win32service.SERVICE_RUNNING:
-                print(f"  Porta ONVIF (gerenciamento no NVR): {st.get('onvif_port')}"
+                print(f"  Porta ONVIF (gerenciamento no NVR): {' ou '.join(map(str, st.get('onvif_ports') or [st.get('onvif_port')]))}"
                       f"  |  RTSP: {st.get('rtsp_port')}  |  codec: {str(st.get('codec', '')).upper()}"
                       f"  |  NVR autorizado: {st.get('nvr_ip') or 'qualquer (sub-rede local)'}")
                 w = st.get("wanted_ports", {})

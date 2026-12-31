@@ -5,6 +5,7 @@ import configparser
 import getpass
 import logging
 import os
+import re
 import socket
 import sys
 from dataclasses import dataclass, field
@@ -13,7 +14,7 @@ from pathlib import Path
 log = logging.getLogger(__name__)
 
 APP_NAME = "ScreenCamONVIF"
-APP_VERSION = "1.6.0"
+APP_VERSION = "1.7.0"
 
 
 def program_data_dir() -> Path:
@@ -76,13 +77,20 @@ class AuthCfg:
 class NetworkCfg:
     bind_ip: str = "0.0.0.0"
     advertise_ip: str = "auto"
-    onvif_port: int = 8000
+    onvif_port: int = 80
+    # Portas ONVIF adicionais (se estiverem livres): o NVR funciona com qualquer uma delas
+    onvif_extra_ports: str = "80, 8000"
     rtsp_port: int = 8554
     discovery: bool = True
     # IP do NVR (gravador) ao qual este dispositivo pertence. Vazio = qualquer NVR
     # da rede local. Quando preenchido, o acesso de leitura (RTSP/ONVIF) e restrito
     # a esse IP e o firewall e liberado apenas para ele.
     nvr_ip: str = ""
+
+    @property
+    def extra_ports(self) -> list[int]:
+        return [int(p) for p in self.onvif_extra_ports.replace(";", ",").split(",")
+                if p.strip().isdigit() and 0 < int(p) < 65536]
 
 
 @dataclass
@@ -256,6 +264,73 @@ def decode_password(stored: str, cipher=None) -> str:
         return ""
 
 
+# Caracteres que o MediaMTX aceita em credenciais, menos ';' e '#' (comentario no .ini).
+# Fora dessa lista ele recusa o arquivo inteiro e o video nao sobe.
+_CRED_OK = re.compile(r"^[A-Za-z0-9!$()*+.<=>\[\]^_\-{}@&]+$")
+
+
+def credential_error(username: str, password: str) -> str:
+    """Mensagem de erro se usuário/senha não servirem para o NVR; vazio se estiverem bons."""
+    if not username:
+        return "Informe o usuario."
+    if not _CRED_OK.match(username):
+        return "Usuario invalido: use letras sem acento e numeros, sem espacos."
+    if len(password) < 10:
+        return "A senha deve ter pelo menos 10 caracteres (exigencia do gravador)."
+    if len(password) > 16:
+        return "Use uma senha de 10 a 16 caracteres (limite comum dos gravadores)."
+    if not _CRED_OK.match(password) or password.startswith(PW_PREFIX):
+        return "Senha invalida: use letras sem acento, numeros e ! $ ( ) * + . _ - @ & (sem espacos)."
+    return ""
+
+
+def write_private(p: Path, text: str) -> None:
+    """Grava no próprio arquivo e restringe a leitura a SYSTEM/Administradores.
+
+    Não usa arquivo temporário + rename: o arquivo novo herdaria a permissão da pasta (leitura
+    para todos), e a cifra DPAPI de máquina pode ser aberta por qualquer usuário do PC."""
+    with open(p, "w", encoding="utf-8", newline="") as f:
+        if sys.platform == "win32":
+            restrict_acl(p)
+        f.write(text)
+
+
+def restrict_acl(p: Path) -> None:
+    import subprocess
+    subprocess.run(["icacls", str(p), "/inheritance:r", "/grant:r", "*S-1-5-18:F", "*S-1-5-32-544:F"],
+                   check=False, capture_output=True, creationflags=0x08000000)
+
+
+def update_config(values: dict[tuple[str, str], str], path: str | Path | None = None) -> None:
+    """Altera chaves ``(secao, chave) -> valor`` preservando o resto do arquivo e os comentários."""
+    p = Path(path) if path else default_config_path()
+    lines = p.read_text(encoding="utf-8-sig").splitlines() if p.exists() else []
+    pending = dict(values)
+    out: list[str] = []
+    section = ""
+
+    def finish(sec: str) -> None:  # chaves que ainda nao existiam na secao que termina
+        for (s, k) in [x for x in pending if x[0] == sec]:
+            out.append(f"{k} = {pending.pop((s, k))}")
+
+    for line in lines:
+        st = line.strip()
+        if st.startswith("[") and st.endswith("]"):
+            finish(section)
+            section = st[1:-1].strip().lower()
+        elif "=" in st and not st.startswith((";", "#")):
+            key = st.split("=", 1)[0].strip().lower()
+            if (section, key) in pending:
+                line = f"{key} = {pending.pop((section, key))}"
+        out.append(line)
+    finish(section)
+    for sec in dict.fromkeys(s for s, _ in pending):
+        out += ["", f"[{sec}]"]
+        finish(sec)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    write_private(p, "\n".join(out) + "\n")
+
+
 # seções cujo campo "password" deve ser cifrado no disco
 _PASSWORD_SECTIONS = ("auth", "autoregister")
 
@@ -296,9 +371,7 @@ def protect_config_file(path: str | Path | None = None, cipher=None) -> bool:
         lines[i] = f"{key}= {encode_password(value, cipher)}{newline}"
         changed = True
     if changed:
-        tmp = p.with_suffix(p.suffix + ".tmp")
-        tmp.write_text("".join(lines), encoding="utf-8")
-        os.replace(tmp, p)
+        write_private(p, "".join(lines))
         log.info("Senha(s) cifrada(s) com DPAPI em %s", p)
     return changed
 
@@ -339,6 +412,9 @@ def _validate(cfg: Config) -> None:
     if cfg.auth.enabled and 0 < len(cfg.auth.password) < 10:
         log.warning("A senha tem menos de 10 caracteres; alguns NVRs (Intelbras/Hikvision) "
                     "exigem 10. Se a camera nao autenticar, use uma senha de 10 caracteres.")
+    if cfg.auth.enabled and cfg.auth.password and not _CRED_OK.match(cfg.auth.password):
+        log.error("A senha tem caracteres que o servidor de video nao aceita: o NVR ficara sem imagem. "
+                  "Use letras sem acento, numeros e ! $ ( ) * + . _ - @ &")
     ar = cfg.autoregister
     ar.server_ip = ar.server_ip.strip()
     if ar.target not in ("onvif", "rtsp"):

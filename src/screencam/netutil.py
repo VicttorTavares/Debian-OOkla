@@ -60,3 +60,23 @@ def port_owner(port: int) -> str:
         return f"{name} (PID {pid})"
     except Exception:
         return ""
+
+
+def udp_pair(start: int, host: str = "0.0.0.0") -> tuple[int, int]:
+    """Par RTP/RTCP livre a partir de ``start``. O RTP precisa ser PAR: com porta ímpar o
+    MediaMTX recusa a partida ("RTP port must be even")."""
+    base = start + start % 2
+    for rtp in range(base, min(base + 400, 65534), 2):
+        socks = []
+        try:
+            for port in (rtp, rtp + 1):
+                s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                socks.append(s)
+                s.bind((host or "0.0.0.0", port))
+            return rtp, rtp + 1
+        except OSError:
+            continue
+        finally:
+            for s in socks:
+                s.close()
+    return base, base + 1

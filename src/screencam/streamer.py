@@ -14,6 +14,7 @@ from pathlib import Path
 
 from . import winapi
 from .config import Config, user_runtime_dir
+from .netutil import udp_pair
 from .encoders import encoder_args, resolve_encoder
 
 log = logging.getLogger(__name__)
@@ -138,9 +139,12 @@ def build_mediamtx_config(cfg: Config) -> str:
         "      - action: read",
         "        path:",
     ]
-    # quando o IP do NVR é conhecido, só ele pode ler o stream (alem do localhost)
-    read_ips = f"['{cfg.network.nvr_ip}']" if cfg.network.nvr_ip else "[]"
-    if cfg.auth.enabled:
+    # Sem filtro de IP aqui: o MediaMTX responderia "authentication failed", igual a senha errada,
+    # quando o nvr_ip foi digitado errado. A restricao ao IP do NVR e feita no firewall.
+    read_ips = "[]"
+    if cfg.auth.enabled and not cfg.auth.password:
+        log.error("Senha da camera ausente: a leitura RTSP pela rede fica bloqueada ate configurar uma.")
+    elif cfg.auth.enabled:
         users += [
             f"  - user: {_yaml_str(cfg.auth.username)}",
             f"    pass: {_yaml_str(cfg.auth.password)}",
@@ -158,8 +162,9 @@ def build_mediamtx_config(cfg: Config) -> str:
             "      - action: read",
             "        path:",
         ]
+    rtp, rtcp = udp_pair(min(n.rtsp_port + 2446, 65000), n.bind_ip)
     lines = [
-        "logLevel: warn",
+        "logLevel: info",
         "logDestinations: [stdout]",
         "readTimeout: 10s",
         "writeTimeout: 10s",
@@ -173,8 +178,8 @@ def build_mediamtx_config(cfg: Config) -> str:
         "rtsp: true",
         "rtspTransports: [tcp, udp]",
         f"rtspAddress: {_listen(n.bind_ip, n.rtsp_port)}",
-        f"rtpAddress: {_listen(n.bind_ip, n.rtsp_port + 2446)}",
-        f"rtcpAddress: {_listen(n.bind_ip, n.rtsp_port + 2447)}",
+        f"rtpAddress: {_listen(n.bind_ip, rtp)}",
+        f"rtcpAddress: {_listen(n.bind_ip, rtcp)}",
         "rtspAuthMethods: [basic, digest]",
         "rtmp: false",
         "hls: false",
@@ -298,11 +303,50 @@ class _ManagedProcess:
             backoff = min(backoff * 2, 30)
 
 
+_RTSP_CONN = re.compile(r"\[RTSP\] \[conn ([^\]]+):\d+\] closed: (.*)")
+_RTSP_CREATED = re.compile(r"\[RTSP\] \[session (\w+)\] created by (.+):\d+")
+_RTSP_READING = re.compile(r"\[RTSP\] \[session (\w+)\] is reading from path")
+
+
 class MediaMTX(_ManagedProcess):
-    def __init__(self, cfg: Config):
+    def __init__(self, cfg: Config, access=None):
         super().__init__("mediamtx")
         self.cfg = cfg
+        self.access = access
+        self._sessions: dict[str, str] = {}
         self.conf_path = user_runtime_dir() / "mediamtx.yml"
+
+    def _pipe_log(self, stream, level=logging.INFO):
+        for raw in iter(stream.readline, b""):
+            line = raw.decode("utf-8", "replace").rstrip()
+            if not line:
+                continue
+            self._track(line)
+            if " INF " in line and "[RTSP] [" in line:
+                log.debug("[mediamtx] %s", line)
+            else:
+                self.last_error = line
+                log.log(level, "[mediamtx] %s", line)
+
+    def _track(self, line: str) -> None:
+        """Converte o log do MediaMTX em registros de acesso (quem leu o vídeo ou foi recusado)."""
+        if not self.access:
+            return
+        if m := _RTSP_CREATED.search(line):
+            if len(self._sessions) > 500:
+                self._sessions.clear()
+            self._sessions[m[1]] = m[2].strip("[]")
+        elif m := _RTSP_READING.search(line):
+            ip = self._sessions.get(m[1], "?")
+            if ip not in ("127.0.0.1", "::1"):
+                self.access.record(ip, "VIDEO", "RTSP", True, "recebendo video")
+        elif m := _RTSP_CONN.search(line):
+            ip, why = m[1].strip("[]"), m[2]
+            if "auth" in why.lower():
+                self.access.record(ip, "VIDEO", "RTSP", False, "usuario ou senha incorretos no RTSP")
+            elif "no stream is available" in why or "no one is publishing" in why:
+                self.access.record(ip, "VIDEO", "RTSP", False,
+                                   "login correto, mas sem video: nenhum usuario com a tela aberta neste PC")
 
     def _spawn(self):
         self.conf_path.write_text(build_mediamtx_config(self.cfg), encoding="utf-8")

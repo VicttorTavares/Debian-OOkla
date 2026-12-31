@@ -1,6 +1,6 @@
 # ScreenCam ONVIF — Guia de instalação e solução de problemas
 
-Versão do guia: 1.6.0 · Público: técnico que instala o programa em cada computador.
+Versão do guia: 1.7.0 · Público: técnico que instala o programa em cada computador.
 
 O ScreenCam ONVIF faz o computador aparecer para o gravador (NVR) como uma **câmera IP ONVIF**:
 a tela e o áudio vão para o NVR, que grava quando há atividade (mouse/teclado). Roda como
@@ -8,6 +8,15 @@ a tela e o áudio vão para o NVR, que grava quando há atividade (mouse/teclado
 
 > **Ideia central:** a câmera é **passiva**. É o **NVR que conecta no PC**, igual a uma câmera
 > IP comum. Por isso o PC precisa ser alcançável pelo NVR (mesma rede ou rota).
+
+---
+
+## 0. Dois logins diferentes (a confusão mais comum)
+
+| Login | Onde é criado | Onde é digitado |
+|---|---|---|
+| **Da câmera** (este PC) | No instalador ou na tela *Configurar câmera e NVR* | No **NVR**, ao adicionar a câmera |
+| **Do gravador** (NVR) | No próprio NVR | Na página web do NVR, ou no botão *Cadastrar no gravador* |
 
 ---
 
@@ -29,35 +38,44 @@ Requisitos do PC: Windows 10/11 64 bits, rede com acesso ao NVR (ping), relógio
 
 1. Copie `ScreenCamONVIF-Setup-x.y.z.exe` para o PC e execute **como Administrador**
    (botão direito → *Executar como administrador*).
-2. Tela **Configuração da câmera ONVIF**:
-   - *Nome do dispositivo*: deixe `ScreenCam-{computer}` (usa o nome do PC).
-   - *Usuário* e *Senha* (10 caracteres) + *Confirmar senha*.
-   - *IP do NVR*: preencha o IP do gravador. O firewall e o acesso ao vídeo ficam liberados **só para ele**.
-     Em branco = libera a sub-rede local inteira.
-   - *Porta ONVIF*: a que o NVR usa para câmeras ONVIF (normalmente `80`; alternativa `8000`).
-   - *Porta RTSP*: deixe `8554`.
-3. Tela **Registro ativo no NVR**: **deixe a porta em branco** (recurso experimental, só para casos de NAT).
-4. Mantenha marcado *Liberar o programa no Firewall*.
-5. Ao final o instalador **instala e inicia o serviço**. Se o serviço não subir, aparece um aviso
+2. Tela **Configuração da câmera ONVIF** (aparece também nas atualizações, já preenchida):
+   - *Usuário* e *Senha da câmera*: 10 a 16 caracteres, sem acentos nem espaços. Em atualização,
+     senha em branco mantém a atual.
+   - *IP do NVR*: libera o firewall só para o gravador. Em branco = sub-rede local inteira.
+   - *Porta ONVIF*: `80` (o serviço atende também na `8000`, se estiver livre).
+3. Mantenha marcado *Liberar o programa no Firewall*.
+4. Ao final o instalador **instala e inicia o serviço**. Se o serviço não subir, aparece um aviso
    com o caminho para o reparo (seção 6).
+
+### Tela "Configurar câmera e NVR"
+
+Menu Iniciar → **ScreenCam ONVIF → Configurar câmera e NVR** (pede administrador):
+
+- **Salvar e testar**: grava, ajusta o firewall, reinicia o serviço e faz neste PC o mesmo login que o NVR fará.
+- **Cadastrar no gravador** (Hikvision): adiciona ou atualiza este PC como câmera usando o login do gravador,
+  e mostra se ele ficou online ou o motivo. A senha do gravador não é gravada.
+- Aba **Tentativas de acesso do NVR**: quem chegou até este PC e por que foi aceito ou recusado.
+
+Sem tela: `ScreenCamONVIF.exe configure`, `test-camera` e `register-nvr` (use `-h` para as opções).
 
 ### Instalação silenciosa (sem telas) — para várias máquinas
 
 Em um Prompt/PowerShell **como administrador**, na pasta do instalador:
 
 ```
-.\ScreenCamONVIF-Setup-1.6.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=C:\instalacao.log /NVRIP=192.168.25.200 /USER=admin /PASS=<10-caracteres> /ONVIFPORT=80
+.\ScreenCamONVIF-Setup-1.7.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NVRIP=192.168.25.200 /USER=admin /PASS=<10-caracteres> /ONVIFPORT=80
 ```
 
 | Parâmetro | Função | Padrão |
 |---|---|---|
 | `/NVRIP=` | IP do NVR (restringe firewall e leitura) | vazio |
 | `/USER=` `/PASS=` | Credenciais que o NVR usará (senha de 10 caracteres) | `admin` / **obrigatória** |
-| `/ONVIFPORT=` `/RTSPPORT=` | Portas | `8000` / `8554` |
+| `/ONVIFPORT=` `/RTSPPORT=` | Portas | `80` / `8554` |
 | `/NAME=` | Nome do dispositivo | `ScreenCam-{computer}` |
-| `/FORCECONFIG=1` | **Regrava** o `config.ini` mesmo se já existir (reinstalar com novos dados) | não |
+| `/FORCECONFIG=1` | **Recria** o `config.ini` do zero, descartando os ajustes manuais | não |
 
-Sem `/FORCECONFIG=1`, uma **atualização preserva** a configuração existente.
+Em **atualização**, os parâmetros informados são aplicados e o resto é preservado. Não use `/LOG=` junto com `/PASS=`:
+o log do instalador grava a linha de comando, com a senha.
 
 ---
 
@@ -158,11 +176,19 @@ Normal em PCs com IIS/WinRM/SQL Reporting. O serviço usa `8000` (ou `8080`, `88
 4. Firewall: as regras *ScreenCam ONVIF* e *ScreenCam ONVIF RTSP* só liberam o IP do NVR.
 5. Antivírus/EDR de terceiros podem bloquear; libere `C:\Program Files\ScreenCamONVIF`.
 
-### 7.4 Cadastra, mas pede senha / “falha de autenticação”
-- Senha **com 10 caracteres** e igual à do `config.ini`; sem `;` ou `#`.
-- **Relógio** do PC e do NVR diferentes (resincronize: `w32tm /resync /force`).
-- `doctor` mostra *“Senha … cifrada mas não foi possível decifrar”* se o `config.ini` foi copiado de outro PC
-  (a cifra é presa à máquina): regrave a senha em texto e rode `ScreenCamONVIF.exe protect-config`.
+### 7.4 O NVR diz “usuário ou senha incorretos” / não autentica
+Abra **Configurar câmera e NVR**, clique em **Só testar** e olhe a aba **Tentativas de acesso do NVR**:
+
+| O que aparece | Significa | Faça |
+|---|---|---|
+| Teste OK e **nenhuma** tentativa vinda do IP do NVR | O NVR não chega a este PC | Confira o IP do PC cadastrado no NVR, o *IP do NVR* na tela e outro firewall/antivírus |
+| `senha incorreta` | A senha digitada no NVR não é a da câmera | Redigite nos dois lados |
+| `usuario 'x' diferente do configurado` | Usuário trocado | Use o usuário da câmera |
+| ONVIF aceito e VIDEO recusado | Login do vídeo falhou | Clique em *Salvar e testar* e cadastre de novo |
+| `login correto, mas sem video` | Ninguém com a tela aberta no PC | Entre no Windows e desbloqueie a tela |
+| Teste falha: `quem responde ... nao e a camera` | Outro programa (IIS) usa a porta | Use a porta mostrada na tela (ex.: 8000) no NVR |
+
+Confira também o relógio do PC e do NVR (`w32tm /resync /force`).
 
 ### 7.5 Cadastra mas **sem imagem**
 - Há alguém **logado** (e a tela não está bloqueada)? O vídeo é da sessão ativa.
@@ -215,7 +241,11 @@ Problemas encontrados por esses testes e corrigidos na 1.6.0: serviço morria se
 serviço morria com porta ocupada pelo IIS; instalador travava no modo silencioso; FFmpeg novo recusava
 `-thread_queue_size` (câmera cadastrava, sem vídeo); agente em laço de reinício sem diagnóstico.
 
-**Ainda não validado:** cadastro em um NVR Hikvision/Intelbras **físico** (a esteira não tem gravador), e
+Na 1.7.0: atualização ignorava senha e IP novos; IP do NVR errado aparecia como senha errada; senha com `%`, `/` ou acento
+derrubava o vídeo; porta RTSP alternativa ímpar impedia o vídeo; `config.ini` perdia a permissão restrita ao cifrar a senha;
+senha ilegível era tratada como senha vazia válida. O login RTSP agora é testado com o MediaMTX real.
+
+**Ainda não validado:** o cadastro pela API do Hikvision (testado só com gravador simulado), cadastro em um NVR Hikvision/Intelbras **físico** (a esteira não tem gravador), e
 captura com GPU/placa de áudio reais. Ao instalar no primeiro NVR real, registre aqui o modelo/firmware e o resultado.
 
 | Data | NVR (modelo/firmware) | Resultado | Observações |

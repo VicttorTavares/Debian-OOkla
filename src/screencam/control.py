@@ -71,7 +71,8 @@ class _ControlHttpd(ThreadingHTTPServer):
 
 class ControlServer:
     def __init__(self, port: int, token: str, aggregator: ActivityAggregator,
-                 status_fn: Callable[[], dict] | None = None, host: str = "127.0.0.1"):
+                 status_fn: Callable[[], dict] | None = None, host: str = "127.0.0.1",
+                 on_geometry: Callable[[int, int], None] | None = None):
         self.token = token
         self.aggregator = aggregator
         self.status_fn = status_fn or (lambda: {})
@@ -116,6 +117,10 @@ class ControlServer:
                 sid = str(data.get("session", "?"))
                 if self.path == "/activity":
                     srv.aggregator.report(sid, bool(data.get("active")))
+                    size = data.get("size")
+                    if on_geometry and isinstance(size, list) and len(size) == 2 \
+                            and all(isinstance(v, int) and 16 <= v <= 16384 for v in size):
+                        on_geometry(*size)
                     self._json(200, {"ok": True})
                 elif self.path == "/bye":
                     srv.aggregator.drop(sid)
@@ -123,7 +128,11 @@ class ControlServer:
                 else:
                     self._json(404, {"error": "not found"})
 
-        self.httpd = _ControlHttpd((host, port), H)
+        try:
+            self.httpd = _ControlHttpd((host, port), H)
+        except OSError as exc:  # os agentes recebem a porta efetiva ao serem lancados
+            log.warning("Porta de controle %s ocupada (%s); usando uma livre", port, exc)
+            self.httpd = _ControlHttpd((host, 0), H)
         self._thread = threading.Thread(target=self.httpd.serve_forever, name="control", daemon=True)
         self._sweeper = threading.Thread(target=self._sweep_loop, name="control-sweep", daemon=True)
         self._stop = threading.Event()
@@ -157,6 +166,7 @@ class ControlClient:
         self.token = token
         self.session_id = session_id
         self.timeout = timeout
+        self.size: list[int] | None = None  # resolucao real do video, informada ao ONVIF
 
     def _post(self, path: str, payload: dict) -> bool:
         data = json.dumps(payload).encode()
@@ -170,7 +180,7 @@ class ControlClient:
             return False
 
     def report_activity(self, active: bool) -> bool:
-        return self._post("/activity", {"session": self.session_id, "active": active})
+        return self._post("/activity", {"session": self.session_id, "active": active, "size": self.size})
 
     def goodbye(self) -> bool:
         return self._post("/bye", {"session": self.session_id})

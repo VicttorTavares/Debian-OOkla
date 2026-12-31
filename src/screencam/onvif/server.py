@@ -16,6 +16,7 @@ from urllib.parse import quote
 from ..config import APP_VERSION, Config
 from . import auth
 from . import xml as X
+from .access import AccessLog
 from .events import (EventBroker, event_properties_xml, parse_duration, parse_termination,
                      termination_after, utc_iso)
 
@@ -28,6 +29,7 @@ NS_EVENTS = X.NS["tev"]
 NS_WSNT = X.NS["wsnt"]
 NS_WSA = X.NS["wsa"]
 
+MAX_BODY = 1024 * 1024
 PROFILE = "Profile_1"
 VS, VSC, VEC = "VS_1", "VSC_1", "VEC_1"
 AS, ASC, AEC = "AS_1", "ASC_1", "AEC_1"
@@ -60,11 +62,12 @@ class OnvifContext:
     """Informações que o servidor precisa sobre o "dispositivo"."""
 
     def __init__(self, cfg: Config, geometry_fn: Callable, snapshot_fn: Callable[[], bytes],
-                 broker: EventBroker):
+                 broker: EventBroker, access=None):
         self.cfg = cfg
         self.geometry_fn = geometry_fn
         self.snapshot_fn = snapshot_fn
         self.broker = broker
+        self.access = access or AccessLog()
         self.uuid = device_uuid(cfg)
         self.started = time.time()
 
@@ -202,7 +205,8 @@ class Handler(BaseHTTPRequestHandler):
         return self.connection.getsockname()[0]
 
     def base(self) -> str:
-        return f"http://{self._host()}:{self.cfg.network.onvif_port}"
+        # porta pela qual o cliente chegou: o servico pode ouvir em mais de uma (80 e 8000)
+        return f"http://{self._host()}:{self.connection.getsockname()[1]}"
 
     def _send(self, status: int, body: bytes, ctype: str, extra: dict | None = None):
         self.send_response(status)
@@ -238,10 +242,33 @@ class Handler(BaseHTTPRequestHandler):
 
     do_HEAD = do_GET
 
+    def _read_body(self) -> bytes:
+        """Corpo da requisição, com Content-Length ou em blocos (alguns clientes SOAP usam chunked)."""
+        if "chunked" not in (self.headers.get("Transfer-Encoding") or "").lower():
+            length = int(self.headers.get("Content-Length") or 0)
+            if not 0 <= length <= MAX_BODY:
+                raise ValueError("tamanho invalido")
+            return self.rfile.read(length) if length else b""
+        data = b""
+        while True:
+            size = int(self.rfile.readline(100).split(b";")[0].strip(), 16)
+            if size == 0:
+                while self.rfile.readline(1000).strip():  # trailers
+                    pass
+                return data
+            if size < 0 or len(data) + size > MAX_BODY:
+                raise ValueError("corpo grande demais")
+            data += self.rfile.read(size)
+            self.rfile.readline(10)
+
     # ------------------------------------------------------------ POST
     def do_POST(self):
-        length = int(self.headers.get("Content-Length") or 0)
-        raw = self.rfile.read(length) if length else b""
+        try:
+            raw = self._read_body()
+        except (ValueError, OSError):
+            self.close_connection = True
+            self._soap(400, X.fault("Sender", "ter:WellFormed", "Corpo HTTP invalido"))
+            return
         try:
             root = ET.fromstring(raw)
             header = root.find(f"{{{X.NS['s']}}}Header")
@@ -282,19 +309,25 @@ class Handler(BaseHTTPRequestHandler):
 
     def _check_auth(self, name: str, header):
         a = self.cfg.auth
+        ip = self.client_address[0]
         if not a.enabled or name in PUBLIC_OPS:
+            self.ctx.access.record(ip, "ONVIF", name, True, "consulta sem login")
             return
         token = auth.ws_username_token(header)
-        if token is not None:
-            if auth.check_ws_token(token, a.username, a.password):
-                return
-            log.warning("Falha de autenticacao ONVIF (WS-Security) de %s", self.client_address[0])
-            raise SoapFault(400, "Sender", "ter:NotAuthorized", "Usuario ou senha invalidos")
-        if self.headers.get("Authorization"):
-            if self._http_authorized():
-                return
-            log.warning("Falha de autenticacao ONVIF (HTTP) de %s", self.client_address[0])
-        raise SoapFault(401, "Sender", "ter:NotAuthorized", "Autenticacao necessaria")
+        http = self.headers.get("Authorization")
+        if token is not None and auth.check_ws_token(token, a.username, a.password):
+            self.ctx.access.record(ip, "ONVIF", name, True, "login correto")
+            return
+        if http and self._http_authorized():
+            self.ctx.access.record(ip, "ONVIF", name, True, "login correto")
+            return
+        if token is None and not http:
+            # primeira chamada sem credenciais: o cliente deve repetir com login
+            raise SoapFault(401, "Sender", "ter:NotAuthorized", "Autenticacao necessaria")
+        user = token[0] if token is not None else auth.http_auth_user(http)
+        self.ctx.access.record(ip, "ONVIF", name, False, auth.refusal_reason(user, a.username, a.password))
+        raise SoapFault(400 if token is not None else 401, "Sender", "ter:NotAuthorized",
+                        "Usuario ou senha invalidos")
 
 
 # ======================================================================
@@ -404,7 +437,7 @@ def d_GetNetworkInterfaces(h: Handler, op):
 def d_GetNetworkProtocols(h: Handler, op):
     n = h.cfg.network
     return ("<tds:GetNetworkProtocolsResponse>"
-            f"<tds:NetworkProtocols><tt:Name>HTTP</tt:Name><tt:Enabled>true</tt:Enabled><tt:Port>{n.onvif_port}</tt:Port></tds:NetworkProtocols>"
+            f"<tds:NetworkProtocols><tt:Name>HTTP</tt:Name><tt:Enabled>true</tt:Enabled><tt:Port>{h.connection.getsockname()[1]}</tt:Port></tds:NetworkProtocols>"
             f"<tds:NetworkProtocols><tt:Name>RTSP</tt:Name><tt:Enabled>true</tt:Enabled><tt:Port>{n.rtsp_port}</tt:Port></tds:NetworkProtocols>"
             "</tds:GetNetworkProtocolsResponse>")
 
@@ -891,23 +924,46 @@ class _Httpd(ThreadingHTTPServer):
 
 
 class OnvifServer:
+    """Servidor principal em ``onvif_port`` e, opcionalmente, em portas extras.
+
+    Cada marca/tela de NVR sugere uma porta (80 no Hikvision, 8000 em outras). Atender nas duas
+    evita que uma porta digitada diferente pareça erro de senha."""
+
     def __init__(self, ctx: OnvifContext):
         self.ctx = ctx
-        handler = type("BoundHandler", (Handler,), {"ctx": ctx})
-        self.httpd = _Httpd((ctx.cfg.network.bind_ip, ctx.cfg.network.onvif_port), handler)
-        self._thread = threading.Thread(target=self.httpd.serve_forever, name="onvif-http", daemon=True)
+        self._handler = type("BoundHandler", (Handler,), {"ctx": ctx})
+        self.httpd = _Httpd((ctx.cfg.network.bind_ip, ctx.cfg.network.onvif_port), self._handler)
+        self._servers = [self.httpd]
+        self._started = False
 
     @property
     def port(self) -> int:
         return self.httpd.server_address[1]
 
+    @property
+    def ports(self) -> list[int]:
+        return [s.server_address[1] for s in self._servers]
+
+    def add_port(self, port: int) -> bool:
+        if port in self.ports:
+            return True
+        try:
+            self._servers.append(_Httpd((self.ctx.cfg.network.bind_ip, port), self._handler))
+            return True
+        except OSError as exc:
+            log.info("Porta ONVIF extra %s indisponivel: %s", port, exc)
+            return False
+
     def start(self):
         self._started = True
-        self._thread.start()
-        log.info("Servidor ONVIF ouvindo em %s:%s", self.ctx.cfg.network.bind_ip, self.port)
+        for s in self._servers:
+            threading.Thread(target=s.serve_forever, name=f"onvif-{s.server_address[1]}", daemon=True).start()
+        log.info("Servidor ONVIF ouvindo em %s, porta(s) %s", self.ctx.cfg.network.bind_ip,
+                 ", ".join(map(str, self.ports)))
 
     def stop(self):
-        # shutdown() bloqueia para sempre se serve_forever nunca rodou (partida que falhou no meio)
-        if getattr(self, "_started", False):
-            self.httpd.shutdown()
-        self.httpd.server_close()
+        for s in self._servers:
+            # shutdown() bloqueia para sempre se serve_forever nunca rodou (partida que falhou no meio)
+            if self._started:
+                s.shutdown()
+            s.server_close()

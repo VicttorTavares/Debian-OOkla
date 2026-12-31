@@ -49,6 +49,7 @@ def run_agent(argv=None) -> int:
     if payload.get("visible_indicator"):
         indicator = _start_indicator(agent)
 
+    client.size = [agent.publisher.geometry.out_w, agent.publisher.geometry.out_h]
     agent.start()
     log.info("Agente pronto na sessao %s", args.session)
 

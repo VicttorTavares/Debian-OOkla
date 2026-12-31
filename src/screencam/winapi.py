@@ -120,3 +120,20 @@ def single_instance(name: str) -> bool:
 
 def no_window_flags() -> int:
     return 0x08000000 if IS_WINDOWS else 0  # CREATE_NO_WINDOW
+
+
+def ensure_admin(args: list[str]) -> bool:
+    """True se já é administrador; senão reabre o programa pedindo elevação e retorna False."""
+    if not IS_WINDOWS or ctypes.windll.shell32.IsUserAnAdmin():
+        return True
+    import subprocess
+    params = args if getattr(sys, "frozen", False) else ["-m", "screencam", *args]
+    ctypes.windll.shell32.ShellExecuteW(None, "runas", sys.executable, subprocess.list2cmdline(params), None, 1)
+    return False
+
+
+def hide_console() -> None:
+    """Solta a janela preta quando o programa (de console) abre uma tela."""
+    if IS_WINDOWS:
+        ctypes.windll.kernel32.FreeConsole()
+        sys.stdout = sys.stderr = None  # sem console, escrever neles daria erro

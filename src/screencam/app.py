@@ -24,13 +24,14 @@ from .activity import ActivityMonitor
 from .audio import AudioMixer
 from .config import APP_NAME, APP_VERSION, Config, program_data_dir, user_runtime_dir
 from .control import ActivityAggregator, ControlClient, ControlServer
+from .onvif.access import AccessLog
 from .onvif.discovery import Discovery
 from .onvif.events import EventBroker
 from .onvif.server import VS, VSC, OnvifContext, OnvifServer, scopes
 from .netutil import pick_port
 from .recorder import LocalRecorder
 from .snapshot import SnapshotProvider
-from .streamer import FFmpegPublisher, MediaMTX, compute_geometry
+from .streamer import FFmpegPublisher, MediaMTX, VideoGeometry, compute_geometry
 
 log = logging.getLogger("screencam")
 
@@ -77,14 +78,17 @@ class ServerCore:
                       wanted_rtsp, cfg.network.rtsp_port, cfg.network.rtsp_port)
         self.wanted_ports = {"onvif": cfg.network.onvif_port, "rtsp": wanted_rtsp}
 
-        self.mediamtx = MediaMTX(cfg)
+        self.access = AccessLog(program_data_dir() / "runtime" / "acessos.json")
+        self.mediamtx = MediaMTX(cfg, self.access)
         self.broker = EventBroker(VS, VSC)
         self.aggregator = ActivityAggregator(self._on_motion)
         self.control = ControlServer(cfg.service.control_port, self.control_token,
-                                     self.aggregator, status_fn=self.status)
+                                     self.aggregator, status_fn=self.status, on_geometry=self._on_geometry)
         self.snapshot = SnapshotProvider(cfg, lambda: self._geometry)
-        self.ctx = OnvifContext(cfg, lambda: self._geometry, self.snapshot.jpeg, self.broker)
+        self.ctx = OnvifContext(cfg, lambda: self._geometry, self.snapshot.jpeg, self.broker, self.access)
         self.onvif = self._bind_onvif()
+        for extra in cfg.network.extra_ports:
+            self.onvif.add_port(extra)
         self.discovery = Discovery(self.ctx.uuid, cfg.network.onvif_port, scopes(cfg),
                                    cfg.network.advertise_ip, cfg.network.bind_ip) \
             if cfg.network.discovery else None
@@ -94,6 +98,12 @@ class ServerCore:
             from .autoregister import AutoRegister
             self.autoregister = AutoRegister(cfg, cfg.network.onvif_port, cfg.network.rtsp_port)
         self.active = False
+
+    def _on_geometry(self, w: int, h: int) -> None:
+        """O agente informa a resolução real: o serviço (sessão 0) não enxerga o monitor."""
+        if (w, h) != (self._geometry.out_w, self._geometry.out_h):
+            log.info("Resolucao real do video: %dx%d", w, h)
+            self._geometry = VideoGeometry(0, 0, w, h, w, h)
 
     def _bind_onvif(self) -> OnvifServer:
         """Abre o servidor ONVIF; se a porta estiver ocupada (ex.: 80 pelo IIS/http.sys),
@@ -129,6 +139,7 @@ class ServerCore:
             runtime.mkdir(parents=True, exist_ok=True)
             (runtime / "status.json").write_text(json.dumps({
                 "version": APP_VERSION, "onvif_port": self.cfg.network.onvif_port,
+                "onvif_ports": self.onvif.ports,
                 "rtsp_port": self.cfg.network.rtsp_port, "wanted_ports": self.wanted_ports,
                 "nvr_ip": self.cfg.network.nvr_ip, "codec": self.cfg.video.codec,
                 "started": time.strftime("%Y-%m-%d %H:%M:%S")}), encoding="utf-8")
@@ -221,7 +232,7 @@ class ServerCore:
                  local, nvr or "qualquer (sub-rede local)")
         if nvr and not same_subnet24(local, nvr):
             log.warning("ATENCAO: o IP do NVR (%s) NAO esta na mesma sub-rede /24 do PC (%s). "
-                        "Se foi erro de digitacao, o firewall e a leitura RTSP bloquearao o NVR. "
+                        "Se foi erro de digitacao, o firewall bloqueara o NVR. "
                         "Corrija 'nvr_ip' em [network] (ou deixe em branco) e reinicie o servico.",
                         nvr, local)
 

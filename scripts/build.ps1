@@ -75,7 +75,8 @@ if (Test-Path $pywin32pi) { & $py $pywin32pi -install -silent | Out-Null }
 
 if (-not $SkipTests) {
     Write-Host "==> Testes"
-    & $py -m pytest -q tests
+    $env:REQUIRE_MEDIAMTX = "1"
+    & $py -m pytest -q -rs tests
     if ($LASTEXITCODE -ne 0) { throw "testes falharam" }
 }
 

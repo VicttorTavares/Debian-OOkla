@@ -51,7 +51,7 @@ o agente segue a sessão ativa — todos que usam a máquina são gravados.
 
 ## Instalação (administrador)
 
-1. Execute `ScreenCamONVIF-Setup-1.6.0.exe` como administrador.
+1. Execute `ScreenCamONVIF-Setup-1.7.0.exe` como administrador.
 2. No assistente, informe:
    - **nome do dispositivo, usuário e senha** (a senha deve ter **10 caracteres** — exigência
      de gravadores Intelbras/Hikvision —, com confirmação);
@@ -158,26 +158,13 @@ esperado. Faça assim, na ordem:
 3. **Teste a conectividade**: do NVR, veja se alcança `IP-DO-PC:8000`; do PC, `ping IP-DO-NVR`.
    Se não houver rota entre as sub-redes, nem o cadastro manual funciona — aí use o passo a seguir.
 
-### Registro ativo no NVR (experimental)
+### Configurar câmera e NVR
 
-Quando **não há rota** do NVR até o PC (NAT, sub-redes isoladas), o modelo passivo não serve.
-Nesse caso o dispositivo pode **conectar no NVR** — é a tela *End. servidor / ID dispositivo*
-das câmeras Intelbras/Dahua. A instalação tem a página **"Registro ativo no NVR"**; preencha a
-**porta do Registro Automático** do NVR (deixe em branco para não usar), o **ID do dispositivo**
-e, se exigido, **usuário/senha do NVR**. No `config.ini` isso fica em `[autoregister]`.
+Menu Iniciar → **ScreenCam ONVIF → Configurar câmera e NVR**: altera IP do NVR, portas, usuário e senha, testa o
+login como o NVR faria, cadastra este PC em um NVR Hikvision e mostra cada tentativa de acesso com o motivo da recusa.
 
-O programa então conecta ao NVR e abre um **túnel** até o serviço ONVIF local. **É experimental:**
-o enquadramento exato do handshake varia por modelo de NVR; o transporte (conectar, reconectar,
-repassar os dados) está implementado e testado, mas pode ser preciso ajustar o preâmbulo para o
-seu gravador. Se precisar, uma **captura de pacotes** (Wireshark) de uma câmera Intelbras real
-registrando-se no seu NVR permite acertar o formato — me envie que eu ajusto.
-
-> **Hikvision:** esse modelo é do Intelbras/Dahua. O Hikvision não tem "End. servidor"; para
-> câmera atrás de NAT ele usa **ISUP/EHome** (registro em plataforma), não suportado aqui. Com
-> Hikvision, prefira a **adição manual por IP** (porta 8000) quando as redes forem roteadas.
-
-> Dica de diagnóstico: `ScreenCamONVIF.exe status` mostra o NVR autorizado e o estado do
-> registro ativo; os logs em `C:\ProgramData\ScreenCamONVIF\logs` registram cada tentativa.
+> O antigo "registro ativo" (`[autoregister]`) saiu do instalador: nunca foi validado com nenhum gravador. O código
+> continua disponível, desligado.
 
 ## Compressão H.265 e economia de armazenamento
 
@@ -270,7 +257,7 @@ No Windows 10/11 com Python 3.11+:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\build.ps1
-# => installer\Output\ScreenCamONVIF-Setup-1.6.0.exe
+# => installer\Output\ScreenCamONVIF-Setup-1.7.0.exe
 ```
 
 O script baixa o **FFmpeg** (GitHub/BtbN, com gyan.dev como alternativa, repetição e
