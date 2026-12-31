@@ -283,3 +283,18 @@ def test_agent_accepts_token_starting_with_dash(tmp_path, capsys):
     # passa pela leitura dos argumentos e para no payload inexistente (codigo 2, sem mensagem de uso)
     assert run_agent(agent_args("http://127.0.0.1:1", "-abc", 2, Path(tmp_path / "nao-existe.json"))) == 2
     assert "expected one argument" not in capsys.readouterr().err
+
+
+def test_configure_reads_password_with_powershell_bom(tmp_path, monkeypatch):
+    import io
+    import types
+    from screencam import __main__ as cli, setup
+    got = {}
+    monkeypatch.setattr(setup, "current_settings", lambda: {"nvr_ip": "", "onvif_port": 80, "rtsp_port": 8554,
+                                                            "username": "admin", "password": "x", "codec": "h265"})
+    monkeypatch.setattr(setup, "apply_settings", got.update)
+    monkeypatch.setattr(setup, "test_camera", lambda *a: [])
+    stdin = types.SimpleNamespace(buffer=io.BytesIO(b"\xef\xbb\xbfNovaSenha_99\r\n"))
+    monkeypatch.setattr(sys, "stdin", stdin)
+    assert cli.main(["configure", "--password-stdin", "--port", "8000"]) == 0
+    assert (got["password"], got["onvif_port"]) == ("NovaSenha_99", 8000)

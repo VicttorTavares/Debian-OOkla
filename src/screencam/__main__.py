@@ -177,7 +177,8 @@ def _setup_command(args) -> int:
                 if value is not None:
                     s[key] = value
             if args.password_stdin:
-                s["password"] = sys.stdin.readline().rstrip("\r\n")
+                # bytes + utf-8-sig: o PowerShell coloca um BOM antes do texto enviado pelo "|"
+                s["password"] = sys.stdin.buffer.readline().decode("utf-8-sig").rstrip("\r\n")
             setup.apply_settings(s)
         if args.cmd == "register-nvr":
             import getpass
