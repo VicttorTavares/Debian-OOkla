@@ -1,0 +1,52 @@
+# TEMPORARIO: investiga a maquina de teste que para de responder ao atualizar varias vezes
+name: diag-travamento
+on:
+  push:
+    paths: [".github/workflows/diag-travamento.yml"]
+permissions: {contents: read, actions: read, checks: write}
+jobs:
+  repetir:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        versao: [v17, v16]
+        n: [1, 2, 3, 4, 5]
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - shell: powershell
+        run: |
+          $run = if ('${{ matrix.versao }}' -eq 'v17') { '53048241250' } else { '43622675806' }
+          gh run download $run -R ${{ github.repository }} -n ScreenCamONVIF-Setup -D setup
+          @'
+          $repo='${{ github.repository }}'; $h=@{Authorization="Bearer $env:GH_TOKEN";Accept='application/vnd.github+json'}
+          [Net.ServicePointManager]::SecurityProtocol='Tls12'
+          $b=@{name='vital ${{ matrix.versao }} ${{ matrix.n }}';head_sha='${{ github.sha }}';status='in_progress'}|ConvertTo-Json
+          $id=(Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/$repo/check-runs" -Headers $h -Body $b).id
+          $hist=@()
+          while($true){
+            $os=Get-CimInstance Win32_OperatingSystem
+            $cpu=(Get-CimInstance Win32_Processor | Measure-Object LoadPercentage -Average).Average
+            $ps=Get-Process | Where-Object {$_.Name -match 'ScreenCam|ffmpeg|mediamtx'} | Group-Object Name | ForEach-Object {"$($_.Name)x$($_.Count):$([int](($_.Group|Measure-Object WorkingSet64 -Sum).Sum/1MB))MB"}
+            $fase=Get-Content fase.txt -ErrorAction SilentlyContinue
+            $hist+="$(Get-Date -Format HH:mm:ss) fase=$fase livre=$([int]($os.FreePhysicalMemory/1024))MB commit=$([int]($os.FreeVirtualMemory/1024))MB cpu=$cpu $ps"
+            $b=@{output=@{title='vital';summary=(($hist|Select-Object -Last 60) -join "`n")}}|ConvertTo-Json
+            try{Invoke-RestMethod -Method Patch -Uri "https://api.github.com/repos/$repo/check-runs/$id" -Headers $h -Body $b|Out-Null}catch{}
+            Start-Sleep -Seconds 2
+          }
+          '@ | Set-Content vital.ps1 -Encoding ascii
+          Start-Process powershell -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','vital.ps1' -WindowStyle Hidden
+          Start-Sleep -Seconds 6
+          $exe=(Get-ChildItem setup -Filter *.exe | Select-Object -First 1).FullName
+          foreach($i in 1..10){
+            Set-Content fase.txt "instalando-$i"
+            $p=Start-Process $exe -PassThru -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/NVRIP=192.168.25.200','/PASS=1234567890',"/LOG=$PWD\i$i.log"
+            $null=$p.Handle
+            if(-not $p.WaitForExit(100000)){ Set-Content fase.txt "travou-$i"; Get-Content "i$i.log" -Tail 20; Start-Sleep 6; exit 1 }
+            Set-Content fase.txt "instalado-$i"
+            Write-Host "$(Get-Date -Format HH:mm:ss) $i codigo $($p.ExitCode)"
+            Start-Sleep -Seconds 8
+          }
+          Set-Content fase.txt "fim"; Start-Sleep 5
