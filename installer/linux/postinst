@@ -3,6 +3,7 @@ set -e
 if [ "$1" = configure ]; then
     install -d -m 700 /etc/screencam-onvif
     install -d -m 755 /var/lib/screencam-onvif
+    install -d -m 750 /var/lib/screencam-onvif/logs
     ini=/etc/screencam-onvif/config.ini
     [ -e "$ini" ] || install -m 600 /opt/screencam-onvif/config.template.ini "$ini"
     chmod 600 "$ini"

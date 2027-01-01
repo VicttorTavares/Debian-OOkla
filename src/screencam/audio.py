@@ -108,7 +108,11 @@ class _Parec:
     def __enter__(self):
         self._p = subprocess.Popen(self._cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                    stderr=subprocess.PIPE)
-        return self
+        try:  # sem servidor de som ele termina na hora
+            self._p.wait(0.5)
+        except subprocess.TimeoutExpired:
+            return self
+        raise OSError(" ".join(self._p.stderr.read().decode("utf-8", "replace").split())[:200] or "parec encerrou")
 
     def __exit__(self, *_):
         self._p.kill()

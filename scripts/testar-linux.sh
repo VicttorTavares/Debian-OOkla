@@ -53,6 +53,7 @@ echo /usr/sbin/lightdm > /etc/X11/default-display-manager
 systemctl restart lightdm
 espera 30 no_usuario xdotool getmouselocation || falha "a área de trabalho não abriu"
 loginctl list-sessions
+no_usuario pulseaudio --start --exit-idle-time=-1; no_usuario pactl load-module module-null-sink sink_name=caixa
 no_usuario xsetroot -solid '#c02020'
 
 passo "Instalação silenciosa"
@@ -65,11 +66,17 @@ grep -q $S1 /etc/screencam-onvif/config.ini && falha "senha em texto"
 ok "senha cifrada e arquivo só do administrador"
 
 passo "A imagem é mesmo a tela do usuário"
-ffmpeg -loglevel error -y -rtsp_transport tcp -i rtsp://127.0.0.1:8554/screen -frames:v 1 "$saida/quadro.png" < /dev/null || falha "ler o vídeo"
+ffmpeg -loglevel error -y -rtsp_transport tcp -i rtsp://127.0.0.1:8554/screen -t 8 -vf fps=1 -update 1 "$saida/quadro.png" < /dev/null || falha "ler o vídeo"
 cor=$(ffmpeg -loglevel error -i "$saida/quadro.png" -vf crop=200:200:600:400,scale=1:1 -f rawvideo -pix_fmt rgb24 - < /dev/null | od -An -tu1)
 echo "cor no centro da tela: $cor (esperado perto de 192 32 32)"
 set -- $cor; { [ "$1" -gt 150 ] && [ "$2" -lt 80 ] && [ "$3" -lt 80 ]; } || falha "a imagem não é a tela"
 ffprobe -loglevel error -rtsp_transport tcp -show_entries stream=codec_name,width,height -of csv rtsp://127.0.0.1:8554/screen < /dev/null
+
+passo "Som do sistema chega ao vídeo"
+ffmpeg -loglevel error -f lavfi -i "sine=frequency=440:duration=14,volume=8" -ar 48000 -ac 2 -f wav -y /tmp/tom.wav < /dev/null; chmod 644 /tmp/tom.wav
+no_usuario paplay /tmp/tom.wav & sleep 3
+vol=$(ffmpeg -hide_banner -rtsp_transport tcp -i rtsp://127.0.0.1:8554/screen -t 5 -vn -af volumedetect -f null - < /dev/null 2>&1 | grep max_volume); echo "$vol"
+pico=$(echo "$vol" | grep -o -- '-\?[0-9.]* dB' | cut -d. -f1); [ "${pico:--99}" -gt -30 ] || falha "sem som no vídeo"
 
 passo "Mouse gera o evento de movimento"
 sleep 32; antes=$(grep -c "Atividade do usuario: INICIO" /var/lib/screencam-onvif/logs/agente-sessao-*.log)
