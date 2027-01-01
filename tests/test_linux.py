@@ -30,7 +30,7 @@ def screen(monkeypatch):
     """Tela X11 virtual de 1280x720."""
     need("Xvfb", "xdotool", "ffmpeg")
     r, w = os.pipe()
-    p = subprocess.Popen(["Xvfb", "-displayfd", str(w), "-screen", "0", "1280x720x24"], pass_fds=(w,),
+    p = subprocess.Popen(["Xvfb", "-noreset", "-displayfd", str(w), "-screen", "0", "1280x720x24"], pass_fds=(w,),
                          stderr=subprocess.DEVNULL)
     os.close(w)
     display = ":" + os.read(r, 20).decode().strip()
@@ -225,3 +225,39 @@ def test_password_is_encrypted_and_tied_to_this_machine(tmp_path, monkeypatch):
 def test_package_template_is_valid():
     cfg = load_config(Path(__file__).resolve().parents[1] / "installer/linux/config.template.ini")
     assert (cfg.auth.password, cfg.network.onvif_port, cfg.video.codec, cfg.network.nvr_ip) == ("", 80, "h265", "")
+
+
+def test_capture_follows_a_resolution_change(screen, monkeypatch):
+    """O x11grab nao acompanha a mudanca: sem reiniciar, a imagem sairia cortada ou pararia."""
+    need("xrandr")
+    from screencam import streamer
+    real = streamer.build_ffmpeg_cmd
+
+    def to_null(*a):
+        cmd = real(*a)
+        return cmd[:cmd.index("rtsp") - 1] + ["-f", "null", "-"]
+    monkeypatch.setattr(streamer, "build_ffmpeg_cmd", to_null)
+    cfg = Config()
+    cfg.audio.enabled, cfg.video.encoder, cfg.video.codec = False, "cpu", "h264"
+    p = streamer.FFmpegPublisher(cfg)
+    p._encoder_resolved = True
+
+    def wait(cond):
+        end = time.monotonic() + 20
+        while time.monotonic() < end and not cond():
+            time.sleep(0.1)
+        return cond()
+    p.start()
+    try:
+        assert wait(lambda: p.state == "transmitindo") and p.geometry.src_w == 1280
+        out = subprocess.run(["xrandr"], capture_output=True, text=True, check=True).stdout
+        output = next(ln.split()[0] for ln in out.splitlines() if " connected" in ln)
+        subprocess.run(["xrandr", "--newmode", "800x600", "40", "800", "840", "968", "1056", "600", "601", "605",
+                        "628"], check=True)
+        subprocess.run(["xrandr", "--addmode", output, "800x600"], check=True)
+        for size in ("800x600", "1280x720"):  # menor e de volta a maior
+            subprocess.run(["xrandr", "--output", output, "--mode", size], check=True)
+            assert wait(lambda: p.geometry.src_w == int(size.split("x")[0]) and p.state == "transmitindo"), p.info()
+        assert p.changes == []  # nao perdeu qualidade por causa disso
+    finally:
+        p.shutdown()

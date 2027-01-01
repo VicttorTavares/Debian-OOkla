@@ -91,7 +91,7 @@ As mudanças feitas no firewall e no login (Xorg) são desfeitas.
 
 ## O que foi testado
 
-A cada versão, em máquinas reais do GitHub com login gráfico (Ubuntu 22.04 e 24.04): instalação, imagem conferida pela cor da
+A cada versão, mudança de resolução da tela (numa tela virtual) e, em máquinas do GitHub com login gráfico (Ubuntu 22.04 e 24.04): instalação, imagem conferida pela cor da
 tela, som, evento do mouse, usuário tentando parar o programa, serviço morto à força, acesso de outro IP bloqueado,
 ufw, atualização, relatório sem senhas e remoção. No Debian 12, Debian 13 e Ubuntu 26.04: instalação e vídeo numa tela virtual.
 

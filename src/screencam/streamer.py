@@ -479,7 +479,7 @@ class FFmpegPublisher(_ManagedProcess):
 
     def _watch(self, proc) -> None:
         """Derruba um FFmpeg aberto que nao produz imagem; o supervisor inicia outro."""
-        last = time.monotonic()
+        last = check = time.monotonic()
         while proc.poll() is None and not self._stop.wait(1):
             now = time.monotonic()
             if now - last > 30:  # o PC dormiu: o relogio do video saltou
@@ -488,11 +488,11 @@ class FFmpegPublisher(_ManagedProcess):
                 proc.kill()
                 return
             last = now
-            if winapi.IS_LINUX and self.cfg.video.source != "test" and int(now) % 5 == 0:
-                g, n = self.geometry, compute_geometry(self.cfg)
-                if (g.src_x, g.src_y, g.src_w, g.src_h) != (n.src_x, n.src_y, n.src_w, n.src_h):
-                    self._resized = True  # o x11grab nao acompanha a mudanca de resolucao
-                    log.info("Resolucao da tela mudou para %dx%d; reiniciando a captura", n.src_w, n.src_h)
+            if winapi.IS_LINUX and now >= check:
+                check = now + 4
+                if self._screen_changed():  # o x11grab nao acompanha a mudanca de resolucao
+                    self._resized = True
+                    log.info("A resolucao da tela mudou; reiniciando a captura")
                     proc.kill()
                     return
             if time.monotonic() - self._last_frame > STALL_SECONDS:
@@ -500,6 +500,12 @@ class FFmpegPublisher(_ManagedProcess):
                 log.warning("FFmpeg sem gerar imagem ha %.0fs; reiniciando", STALL_SECONDS)
                 proc.kill()
                 return
+
+    def _screen_changed(self) -> bool:
+        if self.cfg.video.source == "test":
+            return False
+        g, n = self.geometry, compute_geometry(self.cfg)
+        return (g.src_x, g.src_y, g.src_w, g.src_h) != (n.src_x, n.src_y, n.src_w, n.src_h)
 
     def _on_stopped(self):
         if self.mixer:
@@ -514,7 +520,8 @@ class FFmpegPublisher(_ManagedProcess):
             self._resumed = False
             self._set_state("iniciando", "o computador voltou da suspensao; a captura esta reiniciando")
             return 1.0
-        if self._resized:
+        # ao diminuir a tela o x11grab cai antes da verificacao periodica: nao e defeito de configuracao
+        if self._resized or (winapi.IS_LINUX and self._frames and self._screen_changed()):
             self._resized = False
             self._set_state("iniciando", "a resolucao da tela mudou; a captura esta reiniciando")
             return 0.5
