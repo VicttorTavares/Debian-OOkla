@@ -72,7 +72,8 @@ class _ControlHttpd(ThreadingHTTPServer):
 class ControlServer:
     def __init__(self, port: int, token: str, aggregator: ActivityAggregator,
                  status_fn: Callable[[], dict] | None = None, host: str = "127.0.0.1",
-                 on_geometry: Callable[[int, int], None] | None = None):
+                 on_geometry: Callable[[int, int], None] | None = None,
+                 on_video: Callable[[dict], None] | None = None):
         self.token = token
         self.aggregator = aggregator
         self.status_fn = status_fn or (lambda: {})
@@ -121,6 +122,8 @@ class ControlServer:
                     if on_geometry and isinstance(size, list) and len(size) == 2 \
                             and all(isinstance(v, int) and 16 <= v <= 16384 for v in size):
                         on_geometry(*size)
+                    if on_video and isinstance(data.get("video"), dict):
+                        on_video(data["video"])
                     self._json(200, {"ok": True})
                 elif self.path == "/bye":
                     srv.aggregator.drop(sid)
@@ -167,20 +170,24 @@ class ControlClient:
         self.session_id = session_id
         self.timeout = timeout
         self.size: list[int] | None = None  # resolucao real do video, informada ao ONVIF
+        self.video_fn: Callable[[], dict] | None = None  # situacao do video
+        # sem proxy: o do Windows interceptaria ate 127.0.0.1, e o agente concluiria que o servico morreu
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     def _post(self, path: str, payload: dict) -> bool:
         data = json.dumps(payload).encode()
         req = urllib.request.Request(self.endpoint + path, data=data, method="POST",
                                      headers={"Content-Type": "application/json", "X-Token": self.token})
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+            with self._opener.open(req, timeout=self.timeout) as r:
                 return r.status == 200
         except Exception as exc:
             log.debug("Falha ao reportar ao serviço (%s): %s", path, exc)
             return False
 
     def report_activity(self, active: bool) -> bool:
-        return self._post("/activity", {"session": self.session_id, "active": active, "size": self.size})
+        return self._post("/activity", {"session": self.session_id, "active": active, "size": self.size,
+                                        "video": self.video_fn() if self.video_fn else None})
 
     def goodbye(self) -> bool:
         return self._post("/bye", {"session": self.session_id})

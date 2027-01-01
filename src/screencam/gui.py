@@ -73,6 +73,8 @@ class ConfigWindow:
         self.b_test = ttk.Button(row, text="Só testar", command=self.test)
         self.b_save.pack(side="left")
         self.b_test.pack(side="left", padx=8)
+        self.b_report = ttk.Button(row, text="Gerar relatório", command=self.report)
+        self.b_report.pack(side="left")
 
         nvr = ttk.LabelFrame(r, text=" 2. Gravador (NVR) ")
         nvr.grid(row=0, column=1, sticky="nsew", padx=(6, 12), pady=(12, 6))
@@ -149,7 +151,7 @@ class ConfigWindow:
         if self.busy:
             return
         self.busy = True
-        for b in (self.b_save, self.b_test, self.b_reg):
+        for b in (self.b_save, self.b_test, self.b_reg, self.b_report):
             b.state(["disabled"])
         self.clear()
         self.state.config(text=title)
@@ -161,7 +163,7 @@ class ConfigWindow:
                 self.events.put(("line", f"[{FAIL}] {exc}", FAIL))
             except Exception as exc:
                 self.events.put(("line", f"[{FAIL}] erro inesperado: {type(exc).__name__}: {exc}", FAIL))
-            self.events.put(("done",))
+            self.events.put(("done", title.startswith("Cadastrando")))
         threading.Thread(target=job, daemon=True).start()
 
     def _poll(self) -> None:
@@ -172,9 +174,11 @@ class ConfigWindow:
             else:
                 self.busy = False
                 self.state.config(text="")
-                for b in (self.b_save, self.b_test, self.b_reg):
+                for b in (self.b_save, self.b_test, self.b_reg, self.b_report):
                     b.state(["!disabled"])
                 self._refresh_address()
+                if ev[1]:  # o cadastro pode ter trocado a compressao
+                    self.v["codec"].set("H.265" if setup.current_settings()["codec"] == "h265" else "H.264")
         self.root.after(100, self._poll)
 
     def _settings(self) -> dict | None:
@@ -191,13 +195,16 @@ class ConfigWindow:
         return s
 
     @staticmethod
-    def _report(say) -> bool:
-        items = setup.test_camera()
+    def _report(say, require_video: bool = False) -> bool:
+        say("Testando a câmera (até 1 minuto)...")
+        items = setup.test_camera(require_video)
         for i in items:
             say(str(i), i.level)
         ok = not any(i.level == FAIL for i in items)
-        if ok:
-            say("A câmera aceita o login. Se o NVR ainda recusar, veja a aba \"Tentativas de acesso do NVR\".")
+        if any(i.title == "Video" and i.level != OK for i in items):
+            say("O login está certo, mas este PC não está gerando imagem. O gravador só fica online com imagem.")
+        elif ok:
+            say("A câmera aceita o login e transmite a imagem. Se o NVR ainda recusar, veja a aba \"Tentativas de acesso do NVR\".")
         return ok
 
     def save(self) -> None:
@@ -220,10 +227,18 @@ class ConfigWindow:
             return
 
         def work(say):
-            if not self._report(say):
-                raise setup.SetupError("corrija a câmera antes de cadastrar no gravador.")
+            if not self._report(say, True):
+                raise setup.SetupError("corrija a câmera antes de cadastrar no gravador. "
+                                       "Se não conseguir, use \"Gerar relatório\".")
             setup.register_on_nvr(ip, int(port), user, pw, say)
         self._run("Cadastrando no gravador...", work)
+
+    def report(self) -> None:
+        def work(say):
+            path = setup.make_report()
+            say(f"[{OK}] Relatório salvo na Área de Trabalho: {path.name}", OK)
+            say("Ele não contém senhas. Inclui nome do PC, usuário do Windows e IPs da rede.")
+        self._run("Gerando o relatório (até 2 minutos)...", work)
 
 
 def main() -> int:

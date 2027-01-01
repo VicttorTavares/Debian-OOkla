@@ -45,7 +45,8 @@ class SessionManager:
 
     def __init__(self, backend: SessionBackend, capture_scope: str = "active_console",
                  poll_interval: float = 2.0, respawn_backoff: float = 3.0,
-                 clock=time.monotonic):
+                 clock=time.monotonic, note=None):
+        self.note = note or (lambda text: None)  # por que nao ha captura
         self.backend = backend
         self.capture_scope = capture_scope  # mantido para compatibilidade/registro
         self.poll_interval = poll_interval
@@ -76,6 +77,8 @@ class SessionManager:
             log.exception("Falha ao listar sessões")
             return
         targets = self._targets(sessions)
+        if not targets:
+            self.note("nenhum usuario conectado ao Windows neste PC")
 
         # encerra agentes de sessões que não são mais alvo
         for sid in list(self._agents):
@@ -98,18 +101,26 @@ class SessionManager:
                             "Veja agente-sessao-%s.log em ProgramData\\ScreenCamONVIF\\logs",
                             sid, lived, f" (codigo de saida 0x{code & 0xFFFFFFFF:08X})" if code is not None else "",
                             backoff, self._fails[sid], sid)
+                self.note("o programa de captura encerrou sozinho"
+                          + (f" (codigo 0x{code & 0xFFFFFFFF:08X})" if code is not None else "")
+                          + f"; nova tentativa em {backoff:.0f} s")
             if now < self._next_allowed.get(sid, 0):
                 continue
             self._next_allowed[sid] = now + self.respawn_backoff
             try:
                 new = self.backend.launch_agent(sid)
-            except Exception:
+            except Exception as exc:
                 log.exception("Falha ao lançar agente na sessão %s", sid)
+                self.note(f"o Windows nao deixou iniciar a captura: {exc}")
                 new = None
             if new is not None:
                 self._agents[sid] = new
                 self._started_at[sid] = now
                 log.info("Agente de captura iniciado na sessão %s", sid)
+
+    def failures(self, sid: int) -> int:
+        """Quedas rapidas seguidas do agente nesta sessao."""
+        return self._fails.get(sid, 0)
 
     def _kill(self, sid: int) -> None:
         handle = self._agents.pop(sid, None)

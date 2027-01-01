@@ -112,6 +112,7 @@ def main(argv=None) -> int:
     p_cfg.add_argument("--password-stdin", action="store_true", help="le a nova senha da entrada padrao")
     p_test = sub.add_parser("test-camera", help="faz o mesmo login que o NVR fara (ONVIF e video)")
     p_test.add_argument("--require-video", action="store_true")
+    sub.add_parser("report", help="gera um .zip de diagnostico, sem senhas, na Area de Trabalho")
     p_reg = sub.add_parser("register-nvr", help="cadastra este PC no NVR Hikvision (pede a senha do gravador)")
     p_reg.add_argument("--nvr-ip")
     p_reg.add_argument("--nvr-port", type=int, default=80, help="porta HTTP do gravador")
@@ -149,7 +150,7 @@ def main(argv=None) -> int:
     if args.cmd == "protect-config":
         return _protect_config(args)
 
-    if args.cmd in ("config", "configure", "test-camera", "register-nvr"):
+    if args.cmd in ("config", "configure", "test-camera", "register-nvr", "report"):
         return _setup_command(args)
 
     if args.cmd == "doctor":
@@ -170,6 +171,9 @@ def _setup_command(args) -> int:
         from .gui import main as gui_main
         return gui_main()
     try:
+        if args.cmd == "report":
+            print(setup.make_report())
+            return 0
         if args.cmd == "configure":
             s = setup.current_settings()
             for key, value in (("nvr_ip", args.nvr_ip), ("onvif_port", args.port), ("rtsp_port", args.rtsp_port),

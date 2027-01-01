@@ -30,6 +30,8 @@ def run_agent(argv=None) -> int:
     parser.add_argument("--token", required=True)
     parser.add_argument("--session", default="?")
     parser.add_argument("--payload", required=True, help="arquivo JSON com a config não-sensível")
+    parser.add_argument("--safe", action="store_true",
+                        help="sem audio e sem placa de video (usado depois de quedas seguidas)")
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args(argv)
 
@@ -42,6 +44,10 @@ def run_agent(argv=None) -> int:
         log.error("Nao foi possivel ler o payload %s: %s", args.payload, exc)
         return 2
     cfg = config_from_agent_payload(payload)
+    if args.safe:
+        log.warning("Modo seguro: sem audio e codificando na CPU")
+        cfg.audio.enabled = False
+        cfg.video.encoder = "cpu"
 
     client = ControlClient(args.control, args.token, args.session)
     agent = CaptureAgent(cfg, report_fn=client.report_activity, session_label=f"sessao {args.session}")
@@ -51,6 +57,8 @@ def run_agent(argv=None) -> int:
         indicator = _start_indicator(agent)
 
     client.size = [agent.publisher.geometry.out_w, agent.publisher.geometry.out_h]
+    client.video_fn = agent.publisher.info
+    agent.publisher.on_state = lambda: client.report_activity(agent.activity.active)
     agent.start()
     log.info("Agente pronto na sessao %s", args.session)
 

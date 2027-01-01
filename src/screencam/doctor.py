@@ -174,6 +174,11 @@ def run_doctor(config_path: str | None = None) -> int:
         if st:
             r.add(OK, "Portas efetivas do servico", f"ONVIF={st.get('onvif_port')} RTSP={st.get('rtsp_port')} "
                                                     f"(configuradas: {st.get('wanted_ports')})")
+        from .setup import read_runtime
+        v = read_runtime("video") or {}
+        r.add(OK if v.get("state") == "transmitindo" else WARN, "Imagem da tela",
+              f"{v.get('state', 'sem informacao')} - {v.get('detail', '')} ({v.get('codec')}/{v.get('encoder')}) "
+              f"ajustes automaticos: {', '.join(v.get('changes') or []) or 'nenhum'}")
         r.add(OK, "Log do servico (ultimas linhas)", "\n" + tail_service_log(8))
     else:
         r.add(WARN, "Servico do Windows", "verificacao disponivel apenas no Windows")

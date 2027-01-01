@@ -124,7 +124,8 @@ def rtsp_describe(url: str, user: str, password: str, scheme: str = "digest",
 
 
 def check_camera(host: str, port: int, user: str, password: str, require_video: bool = False,
-                 wait_video: float = 0) -> list[Item]:
+                 wait_video: float = 0,
+                 reason_fn=None) -> list[Item]:
     """Executa, na ordem, os passos que o NVR faz. Para no primeiro que impede os seguintes."""
     out: list[Item] = []
 
@@ -185,6 +186,7 @@ def check_camera(host: str, port: int, user: str, password: str, require_video: 
             codec = "H.265" if "H265" in sdp else "H.264" if "H264" in sdp else "codec desconhecido"
             add(OK, "Video", codec + (" com audio" if "m=audio" in sdp else " sem audio"))
         else:
-            add(FAIL if require_video else WARN, "Video",
-                "nenhuma imagem sendo transmitida: precisa haver um usuario conectado, com a tela desbloqueada")
+            why = reason_fn() if reason_fn else ""
+            add(FAIL if require_video else WARN, "Video", "nenhuma imagem sendo transmitida: "
+                + (why or "precisa haver um usuario conectado, com a tela desbloqueada"))
     return out

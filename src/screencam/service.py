@@ -67,12 +67,14 @@ class ServiceRunner:
         token = self.core.control_token
 
         def agent_argv(sid: int) -> list[str]:
-            return agent_base_argv() + agent_args(endpoint, token, sid, payload_path)
+            return agent_base_argv() + agent_args(endpoint, token, sid, payload_path)\
+                + (["--safe"] if self.manager.failures(sid) >= 2 else [])
 
         if sys.platform == "win32":
             from .sessions import SessionManager, make_windows_backend
             backend = make_windows_backend(agent_argv)
-            self.manager = SessionManager(backend, self.cfg.service.capture_scope)
+            self.manager = SessionManager(backend, self.cfg.service.capture_scope,
+                                          note=lambda t: self.core.on_video({"state": "sem captura", "detail": t}))
             self.manager.start()
             log.info("Gerenciador de sessoes ativo (scope=%s)", self.cfg.service.capture_scope)
         else:

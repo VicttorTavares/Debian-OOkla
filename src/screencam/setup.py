@@ -94,7 +94,8 @@ def apply_settings(s: dict, step: Callable[[str], None] = print, path=None) -> N
         svc.stop_service_quiet()
     else:
         svc.install_service()
-    (program_data_dir() / "runtime" / "status.json").unlink(missing_ok=True)
+    for name in ("status", "video"):
+        (program_data_dir() / "runtime" / f"{name}.json").unlink(missing_ok=True)
     ok, msg = svc.start_service_wait()
     if not ok:
         raise SetupError(msg + "\n" + svc.tail_service_log(8))
@@ -104,29 +105,123 @@ def apply_settings(s: dict, step: Callable[[str], None] = print, path=None) -> N
         time.sleep(1)
 
 
-def test_camera(require_video: bool = False, wait_video: float = 20) -> list[Item]:
+def video_reason() -> str:
+    """Por que não há imagem, segundo o próprio programa de captura."""
+    v = read_runtime("video") or {}
+    return "" if v.get("state") in (None, "", "transmitindo") else f"{v['state']} - {v.get('detail', '')}"
+
+
+def test_camera(require_video: bool = False, wait_video: float = 60) -> list[Item]:
     """Faz neste PC, pelo IP da rede, o mesmo login que o NVR fará."""
     s = current_settings()
     ip, port = camera_address(s["nvr_ip"])
-    return check_camera(ip, port, s["username"], s["password"], require_video, wait_video)
+    return check_camera(ip, port, s["username"], s["password"], require_video, wait_video, video_reason)
 
 
-def register_on_nvr(ip: str, port: int, user: str, password: str, say, wait: float = 30) -> bool:
-    """Cadastra a câmera no Hikvision e espera o gravador dizer se conectou."""
-    nvr = HikvisionNvr(ip, port, user, password)
-    say(f"[{OK}] Gravador: {nvr.info()}", OK)
-    cfg = load_config()
-    cam_ip, cam_port = camera_address(ip)
-    cid, created = nvr.register(cam_ip, cam_port, cfg.auth.username, cfg.auth.password, cfg.device_name)
-    say(f"[{OK}] Câmera {'adicionada ao' if created else 'atualizada no'} canal {cid} do gravador", OK)
+def _wait_online(nvr: HikvisionNvr, cid: int, wait: float) -> tuple[bool, str]:
     deadline = time.monotonic() + wait
     while True:
         online, why = nvr.status(cid)
         if online or time.monotonic() >= deadline:
-            break
+            return online, why
         time.sleep(3)
+
+
+def register_on_nvr(ip: str, port: int, user: str, password: str, say, wait: float = 45) -> bool:
+    """Cadastra a câmera no Hikvision e espera o gravador dizer se conectou.
+
+    Se ele entrar mas não abrir o vídeo em H.265 (comum em firmware antigo via ONVIF), testa H.264
+    e fica com o que funcionar."""
+    nvr = HikvisionNvr(ip, port, user, password)
+    say(f"[{OK}] Gravador: {nvr.info()}", OK)
+
+    def register() -> tuple[int, bool]:
+        cfg = load_config()
+        cam_ip, cam_port = camera_address(ip)
+        return nvr.register(cam_ip, cam_port, cfg.auth.username, cfg.auth.password, cfg.device_name)
+
+    cid, created = register()
+    say(f"[{OK}] Câmera {'adicionada ao' if created else 'atualizada no'} canal {cid} do gravador", OK)
+    say("Aguardando o gravador abrir o vídeo...")
+    online, why = _wait_online(nvr, cid, wait)
+    s = current_settings()
+    if not online and s["codec"] == "h265" and (read_runtime("video") or {}).get("codec") != "h264":
+        say(f"[AVISO] O gravador não abriu o vídeo em H.265 (motivo dado por ele: {why}). Testando em H.264...", "AVISO")
+        apply_settings({**s, "codec": "h264"}, lambda _t: None)
+        if not any(i.title == "Video" and i.level == OK for i in test_camera(True)):
+            say("[AVISO] A imagem em H.264 não iniciou neste PC.", "AVISO")
+        else:
+            register()
+            online, why = _wait_online(nvr, cid, wait)
+        if online:
+            say("[AVISO] Este gravador só abriu o vídeo em H.264. A compressão foi mantida em H.264.", "AVISO")
+        else:
+            apply_settings(s, lambda _t: None)
+            say("H.264 também não abriu; a compressão voltou para H.265.")
     if online:
         say(f"[{OK}] O gravador informa a câmera ONLINE no canal {cid}", OK)
     else:
         say(f"[{FAIL}] O gravador informa a câmera offline. Motivo dado por ele: {why}", FAIL)
     return online
+
+
+def _capture_tests() -> str:
+    """Abre a captura nesta sessão, sem publicar, e guarda as mensagens do FFmpeg."""
+    from .encoders import resolve_encoder
+    from .streamer import build_ffmpeg_cmd, compute_geometry, find_binary
+    winapi.enable_dpi_awareness()
+    ff = find_binary("ffmpeg")
+    out = [f"monitores: {winapi.monitors()}" if winapi.IS_WINDOWS else "monitores: -"]
+    cfg = load_config()
+    cfg.audio.enabled = False
+    wanted = cfg.video.encoder
+    for label, codec, encoder in (("configurado", cfg.video.codec, wanted), ("CPU H.265", "h265", "cpu"),
+                                  ("CPU H.264", "h264", "cpu")):
+        cfg.video.codec, cfg.video.encoder = codec, encoder
+        try:
+            resolve_encoder(cfg, ff)
+            cmd = build_ffmpeg_cmd(cfg, compute_geometry(cfg), "x", ff)
+            cmd = cmd[:cmd.index("rtsp") - 1] + ["-t", "3", "-f", "null", "-"]
+            t = time.monotonic()
+            r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, timeout=25,
+                               creationflags=winapi.no_window_flags())
+            out += [f"\n== {label}: {cfg.video.codec}/{cfg.video.encoder} codigo={r.returncode} "
+                    f"tempo={time.monotonic() - t:.1f}s", " ".join(cmd), r.stderr.decode("utf-8", "replace")[-3000:]]
+        except Exception as exc:
+            out.append(f"\n== {label}: {type(exc).__name__}: {exc}")
+    return "\n".join(out)
+
+
+def make_report(dest: Path | None = None) -> Path:
+    """Junta logs e testes num .zip para o suporte. Nenhuma senha entra no arquivo."""
+    import contextlib
+    import io
+    import os
+    import zipfile
+    from .doctor import run_doctor
+    if dest is None:
+        dest = Path(os.environ.get("PUBLIC", str(Path.home()))) / ("Desktop" if winapi.IS_WINDOWS else "")
+    path = dest / time.strftime("ScreenCam-relatorio-%Y%m%d-%H%M%S.zip")
+    base = program_data_dir()
+    users = Path(os.environ.get("SystemDrive", "C:") + "\\Users") if winapi.IS_WINDOWS else None
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        for f in [*(base / "logs").glob("*.log"), *(base / "runtime").glob("*.json")]:
+            with contextlib.suppress(OSError):
+                z.writestr(f.name, f.read_bytes()[-1_000_000:])
+        for f in users.glob("*/AppData/Local/ScreenCamONVIF/logs/agent.log") if users else ():
+            with contextlib.suppress(OSError):
+                z.writestr(f"agente-{f.parts[2]}.log", f.read_bytes()[-1_000_000:])
+        with contextlib.suppress(OSError):
+            lines = default_config_path().read_text(encoding="utf-8-sig").splitlines()
+            z.writestr("config-sem-senhas.txt", "\n".join(
+                ln.split("=")[0] + "= (omitido)" if "=" in ln and any(
+                    k in ln.split("=")[0].lower() for k in ("pass", "senha", "key", "secret")) else ln for ln in lines))
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.suppress(Exception):
+            run_doctor()
+        z.writestr("diagnostico.txt", buf.getvalue())
+        try:
+            z.writestr("teste-captura.txt", _capture_tests())
+        except Exception as exc:
+            z.writestr("teste-captura.txt", f"{type(exc).__name__}: {exc}")
+    return path

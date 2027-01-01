@@ -83,7 +83,8 @@ class ServerCore:
         self.broker = EventBroker(VS, VSC)
         self.aggregator = ActivityAggregator(self._on_motion)
         self.control = ControlServer(cfg.service.control_port, self.control_token,
-                                     self.aggregator, status_fn=self.status, on_geometry=self._on_geometry)
+                                     self.aggregator, status_fn=self.status, on_geometry=self._on_geometry,
+                                     on_video=self.on_video)
         self.snapshot = SnapshotProvider(cfg, lambda: self._geometry)
         self.ctx = OnvifContext(cfg, lambda: self._geometry, self.snapshot.jpeg, self.broker, self.access)
         self.onvif = self._bind_onvif()
@@ -98,6 +99,29 @@ class ServerCore:
             from .autoregister import AutoRegister
             self.autoregister = AutoRegister(cfg, cfg.network.onvif_port, cfg.network.rtsp_port)
         self.active = False
+        self._video: dict = {}
+        self.on_video({"state": "iniciando", "detail": "aguardando a captura da tela iniciar"})
+
+    def on_video(self, info: dict) -> None:
+        """Situação real do vídeo (vinda do agente ou do gerenciador de sessões) em runtime/video.json."""
+        import json
+        clean = {k: str(info.get(k) or "")[:400] for k in ("state", "detail", "codec", "encoder")}
+        clean["changes"] = [str(c)[:60] for c in (info.get("changes") or [])[:10]]
+        if clean == self._video:
+            return
+        self._video = clean
+        log.info("Video: %s - %s%s", clean["state"], clean["detail"],
+                 f" (ajustes automaticos: {', '.join(clean['changes'])})" if clean["changes"] else "")
+        if clean["codec"] in ("h264", "h265") and clean["codec"] != self.cfg.video.codec:
+            log.warning("A captura passou a usar %s; anunciando ao NVR", clean["codec"].upper())
+            self.cfg.video.codec = clean["codec"]
+            self.write_status_file()
+        try:
+            d = program_data_dir() / "runtime"
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "video.json").write_text(json.dumps(clean), encoding="utf-8")
+        except OSError:
+            log.debug("Nao foi possivel gravar video.json", exc_info=True)
 
     def _on_geometry(self, w: int, h: int) -> None:
         """O agente informa a resolução real: o serviço (sessão 0) não enxerga o monitor."""
@@ -189,6 +213,7 @@ class ServerCore:
             "motion": self.broker.motion,
             "active_sessions": self.aggregator.active_sessions(),
             "codec": self.cfg.video.codec,
+            "video": self._video,
             "onvif_port": self.cfg.network.onvif_port,
             "rtsp_port": self.cfg.network.rtsp_port,
             "nvr_ip": self.cfg.network.nvr_ip or "qualquer (rede local)",

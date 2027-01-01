@@ -174,6 +174,24 @@ jobs:
           Start-Sleep -Seconds 12   # o Windows reinicia o servico sozinho
           & "$env:ProgramFiles\ScreenCamONVIF\ScreenCamONVIF.exe" test-camera --require-video; if ($LASTEXITCODE -ne 0) { exit 1 }
           $d = Contar; Write-Host "depois: $d"; if ($d -ne '1 1') { exit 1 }
+      - name: Falha da placa de video (simulada) se recupera sozinha, e o relatorio sai sem senhas
+        timeout-minutes: 6
+        shell: powershell
+        run: |
+          $app = "$env:ProgramFiles\ScreenCamONVIF\ScreenCamONVIF.exe"; $rt = "$env:ProgramData\ScreenCamONVIF\runtime"
+          # este servidor nao tem Intel Quick Sync: pedir qsv reproduz uma placa que falha na captura
+          $j = Get-Content "$rt\agent.json" -Raw | ConvertFrom-Json; $j.video.encoder = 'qsv'; $j.video.codec = 'h265'
+          [IO.File]::WriteAllText("$rt\agent.json", ($j | ConvertTo-Json -Depth 6))
+          Get-CimInstance Win32_Process -Filter "Name='ScreenCamONVIF.exe'" | Where-Object { $_.CommandLine -match ' agent ' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+          $ok = $false
+          foreach ($i in 1..30) { Start-Sleep 2; $v = Get-Content "$rt\video.json" -Raw; if ($v -match 'transmitindo' -and $v -match 'CPU') { $ok = $true; break } }
+          Write-Host $v; if (-not $ok) { Write-Host '[FALHA] nao se recuperou'; exit 1 }
+          & $app test-camera --require-video; if ($LASTEXITCODE -ne 0) { exit 1 }
+          $zip = (& $app report | Select-Object -Last 1); Write-Host $zip
+          Expand-Archive $zip rel -Force; Get-ChildItem rel | Format-Table Name, Length | Out-String | Write-Host
+          Get-Content rel\teste-captura.txt | Select-Object -First 30 | Write-Host
+          if (Select-String -Path rel\* -SimpleMatch 'NovaSenha_99','1234567890') { Write-Host '[FALHA] senha no relatorio'; exit 1 }
+          if (@(Select-String -Path rel\teste-captura.txt -Pattern 'codigo=0').Count -lt 3) { Write-Host '[FALHA] teste de captura'; exit 1 }
       - name: Tela de configuracao abre
         timeout-minutes: 5
         shell: powershell
