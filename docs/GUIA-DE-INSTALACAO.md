@@ -262,11 +262,12 @@ o proxy do Windows podia derrubar a captura a cada 15 s.
 Na 1.8.1 (relatório real de um DS-7108NI-Q1/M V3.4.96): o gravador passava no login e era recusado ao abrir o vídeo, com a
 senha certa; agora quem fez login por ONVIF lê o vídeo a partir do mesmo IP. E o áudio atrasado congelava a imagem em minutos.
 
-**Ainda não validado:** o cadastro pela API do Hikvision (testado só com gravador simulado), cadastro em um NVR Hikvision/Intelbras **físico** (a esteira não tem gravador), e
-captura com GPU/placa de áudio reais. Ao instalar no primeiro NVR real, registre aqui o modelo/firmware e o resultado.
+**Ainda não validado:** o cadastro pela API do Hikvision (testado só com gravador simulado), um gravador Intelbras **físico** (a esteira não tem gravador), e
+captura com GPU/placa de áudio reais. Ao instalar num gravador novo, registre aqui o modelo/firmware e o resultado.
 
 | Data | NVR (modelo/firmware) | Resultado | Observações |
 |---|---|---|---|
+| 01/2027 | Hikvision DS-7108NI-Q1/M, V3.4.96 build 180629 | Canal online com a 1.8.1 (Windows) | Informado pelo usuário. Até a 1.8.0 ficava offline com `ipcStreamFail` |
 |  |  |  |  |
 
 ---
