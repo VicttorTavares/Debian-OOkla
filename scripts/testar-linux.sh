@@ -16,7 +16,7 @@ falha() {
     exit 1
 }
 ok() { echo "[OK] $*"; }
-no_usuario() { sudo -u $U env DISPLAY=:0 XAUTHORITY=/home/$U/.Xauthority XDG_RUNTIME_DIR=/run/user/$(id -u $U) "$@"; }
+no_usuario() { sudo -u $U env -C / HOME=/home/$U DISPLAY=:0 XAUTHORITY=/home/$U/.Xauthority XDG_RUNTIME_DIR=/run/user/$(id -u $U) "$@"; }
 espera() { local n=$1; shift; for _ in $(seq "$n"); do "$@" >/dev/null 2>&1 && return 0; sleep 1; done; return 1; }
 video() { screencam-onvif test-camera --require-video; }
 
@@ -53,7 +53,9 @@ echo /usr/sbin/lightdm > /etc/X11/default-display-manager
 systemctl restart lightdm
 espera 30 no_usuario xdotool getmouselocation || falha "a área de trabalho não abriu"
 loginctl list-sessions
-no_usuario pulseaudio --start --exit-idle-time=-1; no_usuario pactl load-module module-null-sink sink_name=caixa
+no_usuario pactl info >/dev/null 2>&1 || no_usuario pulseaudio --start --exit-idle-time=-1
+espera 10 no_usuario pactl info || { no_usuario timeout 5 pulseaudio -v 2>&1 | tail -15; falha "servidor de som do teste"; }
+no_usuario pactl load-module module-null-sink sink_name=caixa
 no_usuario xsetroot -solid '#c02020'
 
 passo "Instalação silenciosa"
