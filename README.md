@@ -1,6 +1,6 @@
 # ScreenCam ONVIF
 
-Software para Windows que transforma o computador em uma **câmera IP ONVIF**:
+Software para **Windows e Linux** que transforma o computador em uma **câmera IP ONVIF**:
 a tela (com **áudio** do sistema e do microfone) é transmitida por RTSP, e cada
 **movimento do mouse ou tecla pressionada** gera um evento de **"detecção de
 movimento"** para o NVR. Com isso, o NVR grava exatamente os períodos em que o
@@ -49,7 +49,16 @@ o agente segue a sessão ativa — todos que usam a máquina são gravados.
 
 > **Instalando em outra máquina?** Siga o [Guia de instalação e solução de problemas](docs/GUIA-DE-INSTALACAO.md) (passo a passo, cadastro no NVR, reparo automático e checklist).
 
-## Instalação (administrador)
+## Linux (Debian, Ubuntu, Mint)
+
+```bash
+sudo bash ScreenCamONVIF-Setup-1.9.0.run
+```
+
+Instala e abre a mesma tela de configuração. Requisitos, limites (Xorg) e comandos: [Guia do Linux](docs/GUIA-LINUX.md).
+Para gerar o pacote: `scripts/build-linux.sh`.
+
+## Instalação no Windows (administrador)
 
 1. Execute `ScreenCamONVIF-Setup-1.9.0.exe` como administrador.
 2. No assistente, informe:
@@ -289,6 +298,7 @@ src/screencam/
   autoregister.py    registro ativo no NVR (tunel reverso, experimental)
   activity.py        detecção de mouse/teclado (GetLastInputInfo)
   audio.py           captura WASAPI loopback + microfone e mixagem
+  linux.py           Linux: X11, sessões (logind), systemd, firewall e Xorg
   streamer.py        FFmpeg (captura/encode) e MediaMTX (RTSP), com watchdog
   encoders.py        H.265/H.264, detecção de GPU e parâmetros de compressão
   recorder.py        gravação local + retenção
