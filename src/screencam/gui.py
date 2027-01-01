@@ -10,6 +10,7 @@ from . import setup
 from .config import APP_VERSION
 from .hikvision import NvrError
 from .nvrcheck import FAIL, OK
+from .winapi import IS_WINDOWS
 
 BLUE, GREEN, RED, AMBER = "#1f4e79", "#1b7f3b", "#b3261e", "#8a5a00"
 
@@ -81,7 +82,7 @@ class ConfigWindow:
         nvr.columnconfigure(1, weight=1)
         ttk.Label(nvr, text="Para cadastrar pela tela do gravador, use:").grid(
             row=0, column=0, columnspan=2, sticky="w", padx=10, pady=(6, 0))
-        ttk.Label(nvr, textvariable=self.address, foreground=BLUE, font=("Consolas", 10), justify="left").grid(
+        ttk.Label(nvr, textvariable=self.address, foreground=BLUE, font=("Consolas" if IS_WINDOWS else "DejaVu Sans Mono", 10), justify="left").grid(
             row=1, column=0, columnspan=2, sticky="w", padx=10, pady=4)
         ttk.Separator(nvr).grid(row=2, column=0, columnspan=2, sticky="ew", padx=10, pady=6)
         ttk.Label(nvr, text="Ou cadastre daqui (Hikvision), com o login do gravador:").grid(
@@ -99,7 +100,7 @@ class ConfigWindow:
         tabs = ttk.Notebook(r)
         tabs.grid(row=2, column=0, columnspan=2, sticky="nsew", padx=12, pady=(4, 12))
         res = ttk.Frame(tabs)
-        self.out = tk.Text(res, height=12, wrap="word", state="disabled", font=("Segoe UI", 10), padx=8, pady=6)
+        self.out = tk.Text(res, height=12, wrap="word", state="disabled", font=("Segoe UI", 10) if IS_WINDOWS else "TkDefaultFont", padx=8, pady=6)
         self.out.pack(fill="both", expand=True)
         for tag, color in ((OK, GREEN), (FAIL, RED), ("AVISO", AMBER), ("info", BLUE)):
             self.out.tag_configure(tag, foreground=color)
@@ -236,15 +237,15 @@ class ConfigWindow:
     def report(self) -> None:
         def work(say):
             path = setup.make_report()
-            say(f"[{OK}] Relatório salvo na Área de Trabalho: {path.name}", OK)
-            say("Ele não contém senhas. Inclui nome do PC, usuário do Windows e IPs da rede.")
+            say(f"[{OK}] Relatório salvo: {path}", OK)
+            say("Ele não contém senhas. Inclui nome do PC, usuário e IPs da rede.")
         self._run("Gerando o relatório (até 2 minutos)...", work)
 
 
 def main() -> int:
     root = tk.Tk()
     try:
-        ttk.Style(root).theme_use("vista")
+        ttk.Style(root).theme_use("vista" if IS_WINDOWS else "clam")
     except tk.TclError:
         pass
     ConfigWindow(root)

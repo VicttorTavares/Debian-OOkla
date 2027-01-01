@@ -1,6 +1,7 @@
 """Utilitários de rede: escolha de portas e identificação de quem as ocupa."""
 from __future__ import annotations
 
+import re
 import socket
 import subprocess
 import sys
@@ -36,9 +37,14 @@ def pick_port(preferred: int, fallbacks: tuple[int, ...] = (), host: str = "0.0.
 
 
 def port_owner(port: int) -> str:
-    """Nome do programa que escuta a porta TCP (só Windows; vazio se desconhecido)."""
+    """Nome do programa que escuta a porta TCP (vazio se desconhecido)."""
     if not IS_WINDOWS:
-        return ""
+        try:
+            out = subprocess.run(["ss", "-Hltnp", f"sport = :{port}"], capture_output=True, text=True, timeout=10).stdout
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        m = re.search(r'"([^"]+)",pid=(\d+)', out)
+        return f"{m[1]} (PID {m[2]})" if m else ""
     try:
         out = subprocess.run(["netstat", "-ano", "-p", "tcp"], capture_output=True, text=True,
                              timeout=15, creationflags=0x08000000).stdout

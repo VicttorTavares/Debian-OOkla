@@ -12,11 +12,12 @@ import sys
 import urllib.request
 from pathlib import Path
 
-from . import winapi
+from . import linux, winapi
 from .config import APP_NAME, APP_VERSION, default_config_path, is_encrypted, load_config, same_subnet24
 from .onvif.discovery import local_ip_for
 
 OK, WARN, FAIL = "OK", "AVISO", "FALHA"
+CMD = "ScreenCamONVIF.exe" if winapi.IS_WINDOWS else "sudo screencam-onvif"
 
 
 class Report:
@@ -87,7 +88,7 @@ def run_doctor(config_path: str | None = None) -> int:
         raw_pw = cp.get("auth", "password", fallback="").strip()
     if cfg.auth.enabled:
         if is_encrypted(raw_pw) and not cfg.auth.password:
-            r.add(FAIL, "Senha", "esta cifrada (DPAPI) mas nao foi possivel decifrar; o arquivo veio de outra "
+            r.add(FAIL, "Senha", "esta cifrada mas nao foi possivel decifrar; o arquivo veio de outra "
                                  "maquina? Regrave a senha em texto e rode 'protect-config'")
         elif not cfg.auth.password:
             r.add(FAIL, "Senha", "vazia: o NVR nao conseguira autenticar")
@@ -95,8 +96,8 @@ def run_doctor(config_path: str | None = None) -> int:
             r.add(WARN, "Senha", f"tem {len(cfg.auth.password)} caracteres; o gravador exige 10")
         else:
             r.add(OK, "Senha", f"{len(cfg.auth.password)} caracteres, usuario '{cfg.auth.username}'")
-        if raw_pw and not is_encrypted(raw_pw) and winapi.IS_WINDOWS:
-            r.add(WARN, "Senha em texto no config.ini", "rode 'ScreenCamONVIF.exe protect-config' como administrador")
+        if raw_pw and not is_encrypted(raw_pw) and (winapi.IS_WINDOWS or linux.installed()):
+            r.add(WARN, "Senha em texto no config.ini", f"rode '{CMD} protect-config' como administrador")
 
     # ---------------------------------------------------------- binarios
     from .streamer import find_binary
@@ -135,8 +136,8 @@ def run_doctor(config_path: str | None = None) -> int:
                 r.add(OK, f"Porta {label} {port}", f"em uso pelo mediamtx do ScreenCam ({owner})")
                 continue
             r.add(WARN, f"Porta {label} {port} ocupada por outro programa" + (f": {owner}" if owner else ""),
-                  "o servico usa uma porta alternativa automaticamente (veja 'ScreenCamONVIF.exe status'); "
-                  "para usar a %d, libere-a e reinicie o servico" % port)
+                  f"o servico usa uma porta alternativa automaticamente (veja '{CMD} status'); "
+                  f"para usar a {port}, libere-a e reinicie o servico")
 
     # ---------------------------------------------------------- rede / NVR
     nvr = n.nvr_ip
@@ -157,7 +158,7 @@ def run_doctor(config_path: str | None = None) -> int:
             r.add(FAIL, "NVR inacessivel", f"nenhuma das portas {ports} respondeu em {nvr}: "
                                            "verifique cabo/IP/firewall do NVR")
 
-    # ---------------------------------------------------------- servico (Windows)
+    # ---------------------------------------------------------- servico
     if winapi.IS_WINDOWS:
         try:
             import win32service
@@ -169,6 +170,13 @@ def run_doctor(config_path: str | None = None) -> int:
             r.add(level, "Servico do Windows", names.get(state, str(state)))
         except Exception as exc:
             r.add(FAIL, "Servico do Windows", f"nao instalado ({exc}); rode 'ScreenCamONVIF.exe install-service'")
+    elif linux.installed():
+        state = linux.service_state()
+        r.add(OK if state == "active" else FAIL, "Servico (systemd)", state or "nao instalado")
+        for t in linux._session_types():
+            if t == "wayland":
+                r.add(FAIL, "Sessao Wayland", linux.ensure_xorg_hint())
+    if winapi.IS_WINDOWS or linux.installed():
         from .service import read_status_file, tail_service_log
         st = read_status_file()
         if st:
@@ -180,8 +188,5 @@ def run_doctor(config_path: str | None = None) -> int:
               f"{v.get('state', 'sem informacao')} - {v.get('detail', '')} ({v.get('codec')}/{v.get('encoder')}) "
               f"ajustes automaticos: {', '.join(v.get('changes') or []) or 'nenhum'}")
         r.add(OK, "Log do servico (ultimas linhas)", "\n" + tail_service_log(8))
-    else:
-        r.add(WARN, "Servico do Windows", "verificacao disponivel apenas no Windows")
-
     print("== resumo: " + ("HA FALHAS - corrija os itens [FALHA]" if r.failed else "sem falhas") + " ==")
     return 1 if r.failed else 0

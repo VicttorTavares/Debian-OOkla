@@ -1,0 +1,17 @@
+[Unit]
+Description=ScreenCam ONVIF (tela e audio deste computador como camera IP)
+After=network-online.target systemd-logind.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/opt/screencam-onvif/ScreenCamONVIF service-console
+ExecStopPost=-/usr/sbin/nft delete table inet screencam_onvif
+Restart=always
+RestartSec=5
+TimeoutStopSec=20
+StandardOutput=null
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

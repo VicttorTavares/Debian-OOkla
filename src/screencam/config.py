@@ -14,12 +14,21 @@ from pathlib import Path
 log = logging.getLogger(__name__)
 
 APP_NAME = "ScreenCamONVIF"
-APP_VERSION = "1.8.1"
+APP_VERSION = "1.9.0"
+
+
+def _linux_installed() -> bool:
+    if sys.platform == "win32":
+        return False
+    from .linux import installed
+    return installed()
 
 
 def program_data_dir() -> Path:
     if sys.platform == "win32":
         base = os.environ.get("PROGRAMDATA", r"C:\ProgramData")
+    elif _linux_installed():
+        return Path("/var/lib/screencam-onvif")
     else:
         base = os.path.join(os.path.expanduser("~"), ".config")
     return Path(base) / APP_NAME
@@ -29,6 +38,10 @@ def user_runtime_dir() -> Path:
     """Diretório gravável pelo usuário (logs, mediamtx.yml gerado)."""
     if sys.platform == "win32":
         base = os.environ.get("LOCALAPPDATA", os.path.expanduser("~"))
+    elif _linux_installed() and os.geteuid() == 0:
+        d = program_data_dir() / "private"
+        d.mkdir(parents=True, exist_ok=True, mode=0o700)
+        return d
     else:
         base = os.path.join(os.path.expanduser("~"), ".cache")
     d = Path(base) / APP_NAME
@@ -37,6 +50,8 @@ def user_runtime_dir() -> Path:
 
 
 def default_config_path() -> Path:
+    if _linux_installed():
+        return Path("/etc/screencam-onvif/config.ini")
     return program_data_dir() / "config.ini"
 
 
@@ -290,12 +305,15 @@ def write_private(p: Path, text: str) -> None:
     Não usa arquivo temporário + rename: o arquivo novo herdaria a permissão da pasta (leitura
     para todos), e a cifra DPAPI de máquina pode ser aberta por qualquer usuário do PC."""
     with open(p, "w", encoding="utf-8", newline="") as f:
-        if sys.platform == "win32":
+        if sys.platform == "win32" or _linux_installed():
             restrict_acl(p)
         f.write(text)
 
 
 def restrict_acl(p: Path) -> None:
+    if sys.platform != "win32":
+        os.chmod(p, 0o600)
+        return
     import subprocess
     subprocess.run(["icacls", str(p), "/inheritance:r", "/grant:r", "*S-1-5-18:F", "*S-1-5-32-544:F"],
                    check=False, capture_output=True, creationflags=0x08000000)

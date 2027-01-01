@@ -1,0 +1,6 @@
+#!/bin/sh
+set -e
+case "$1" in
+    remove) /opt/screencam-onvif/ScreenCamONVIF uninstall-service || true ;;
+    upgrade) [ ! -d /run/systemd/system ] || systemctl stop screencam-onvif || true ;;
+esac

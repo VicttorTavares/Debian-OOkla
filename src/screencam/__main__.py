@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import signal
 import sys
 import threading
@@ -60,7 +61,7 @@ def _run_console(args) -> int:
 def _run_service_console(args) -> int:
     from .app import setup_logging
     from .service import run_service_console
-    setup_logging(args.verbose, component="service")
+    setup_logging(args.verbose, component="service", to_programdata=winapi.IS_LINUX)
     cfg = load_config(args.config)
     return run_service_console(cfg)
 
@@ -102,7 +103,8 @@ def main(argv=None) -> int:
     common(sub.add_parser("protect-config", help="cifra a senha do NVR no config.ini (DPAPI)"))
     common(sub.add_parser("doctor", help="diagnostico completo (config, portas, NVR, servico)"))
 
-    sub.add_parser("config", help="abre a tela de configuracao da camera e do NVR")
+    sub.add_parser("config", help="abre a tela de configuracao da camera e do NVR").add_argument(
+        "--check", action="store_true", help=argparse.SUPPRESS)  # so diz se ha como abrir a janela
     p_cfg = sub.add_parser("configure", help="configura sem tela (senha pela entrada padrao)")
     p_cfg.add_argument("--nvr-ip")
     p_cfg.add_argument("--port", type=int, help="porta ONVIF")
@@ -126,6 +128,13 @@ def main(argv=None) -> int:
         return run_agent(argv[1:])
 
     args = parser.parse_args(argv)
+    if winapi.IS_LINUX:
+        from . import linux
+        if linux.installed():
+            args.cmd = args.cmd or "config"
+            if args.cmd not in ("config", "console") and os.geteuid() != 0:
+                print("Execute como administrador: sudo screencam-onvif " + " ".join(argv))
+                return 1
 
     if args.cmd in (None, "console"):
         if args.cmd is None:
@@ -164,6 +173,13 @@ def _setup_command(args) -> int:
     from . import setup
     from .hikvision import NvrError
     if args.cmd == "config":
+        if getattr(args, "check", False):
+            try:
+                import tkinter
+                tkinter.Tk().destroy()
+                return 0
+            except Exception:
+                return 1
         if not winapi.ensure_admin(["config"]):
             return 0  # reaberto com elevacao (ou recusado pelo usuario)
         winapi.hide_console()
@@ -203,7 +219,7 @@ def _protect_config(args) -> int:
     from . import dpapi
     path = args.config or default_config_path()
     if not dpapi.is_available():
-        print("DPAPI indisponivel (necessario Windows); senha mantida em texto.")
+        print("Cifra indisponivel (execute como administrador); senha mantida em texto.")
         return 1
     try:
         changed = protect_config_file(path)
@@ -217,11 +233,52 @@ def _protect_config(args) -> int:
     return 0
 
 
-def _service_control(cmd: str, args) -> int:
-    if not winapi.IS_WINDOWS:
-        print("Comandos de servico sao exclusivos do Windows.")
+def _print_ports(st: dict) -> None:
+    if not st:
+        return
+    print(f"  Porta ONVIF (gerenciamento no NVR): {' ou '.join(map(str, st.get('onvif_ports') or [st.get('onvif_port')]))}"
+          f"  |  RTSP: {st.get('rtsp_port')}  |  codec: {str(st.get('codec', '')).upper()}"
+          f"  |  NVR autorizado: {st.get('nvr_ip') or 'qualquer (sub-rede local)'}")
+    w = st.get("wanted_ports", {})
+    if w.get("onvif") and w.get("onvif") != st.get("onvif_port"):
+        print(f"  ATENCAO: a porta ONVIF {w['onvif']} estava ocupada; usando {st['onvif_port']}. "
+              f"Cadastre a camera no NVR com Porta = {st['onvif_port']}.")
+
+
+def _linux_service(cmd: str, svc) -> int:
+    from . import linux
+    if not linux.installed():
+        print("Instale o pacote para usar o servico; sem ele, use 'console'.")
         return 1
+    if cmd == "uninstall-service":
+        svc.remove_service()
+        print("Servico desativado e ajustes do sistema desfeitos.")
+    elif cmd == "stop":
+        svc.stop_service_quiet()
+        print("Servico parado.")
+    elif cmd in ("start", "install-service"):
+        ok, msg = svc.start_service_wait()
+        print(msg)
+        if not ok:
+            print(svc.tail_service_log())
+            return 1
+    else:
+        state = linux.service_state()
+        print(f"Servico {linux.UNIT}: {state or 'nao instalado'}")
+        if state != "active":
+            print("---- ultimas linhas do log do servico ----")
+            print(svc.tail_service_log(10))
+            return 1
+        _print_ports(svc.read_status_file())
+        v = svc.read_runtime_video()
+        print(f"  Imagem da tela: {v.get('state', 'sem informacao')} - {v.get('detail', '')}")
+    return 0
+
+
+def _service_control(cmd: str, args) -> int:
     from . import service as svc
+    if not winapi.IS_WINDOWS:
+        return _linux_service(cmd, svc)
     try:
         if cmd == "install-service":
             svc.install_service(args.config)
@@ -251,15 +308,8 @@ def _service_control(cmd: str, args) -> int:
                      win32service.SERVICE_START_PENDING: "iniciando",
                      win32service.SERVICE_STOP_PENDING: "parando"}
             print(f"Servico {name}: {names.get(state, state)}")
-            st = svc.read_status_file()
-            if st and state == win32service.SERVICE_RUNNING:
-                print(f"  Porta ONVIF (gerenciamento no NVR): {' ou '.join(map(str, st.get('onvif_ports') or [st.get('onvif_port')]))}"
-                      f"  |  RTSP: {st.get('rtsp_port')}  |  codec: {str(st.get('codec', '')).upper()}"
-                      f"  |  NVR autorizado: {st.get('nvr_ip') or 'qualquer (sub-rede local)'}")
-                w = st.get("wanted_ports", {})
-                if w.get("onvif") and w.get("onvif") != st.get("onvif_port"):
-                    print(f"  ATENCAO: a porta ONVIF {w['onvif']} estava ocupada; usando {st['onvif_port']}. "
-                          f"Cadastre a camera no NVR com Porta = {st['onvif_port']}.")
+            if state == win32service.SERVICE_RUNNING:
+                _print_ports(svc.read_status_file())
             if state != win32service.SERVICE_RUNNING:
                 print("---- ultimas linhas do log do servico ----")
                 print(svc.tail_service_log(10))

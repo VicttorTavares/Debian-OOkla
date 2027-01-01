@@ -18,10 +18,14 @@ log = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class SessionInfo:
-    sid: int
+    sid: int | str        # numero no Windows, texto no Linux ("2", "c1")
     user: str
     active: bool          # sessão conectada a um console/RDP (visível)
     is_console: bool
+
+
+class CannotCapture(Exception):
+    """A sessão existe, mas não pode ser gravada agora; o texto explica o motivo ao administrador."""
 
 
 class AgentHandle(Protocol):
@@ -56,6 +60,7 @@ class SessionManager:
         self._next_allowed: dict[int, float] = {}  # sid -> quando pode relançar (backoff)
         self._started_at: dict[int, float] = {}    # sid -> quando o agente atual foi lancado
         self._fails: dict[int, int] = {}           # sid -> mortes rapidas consecutivas
+        self._reason = ""
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -78,7 +83,7 @@ class SessionManager:
             return
         targets = self._targets(sessions)
         if not targets:
-            self.note("nenhum usuario conectado ao Windows neste PC")
+            self.note("nenhum usuario conectado neste computador")
 
         # encerra agentes de sessões que não são mais alvo
         for sid in list(self._agents):
@@ -98,7 +103,7 @@ class SessionManager:
                 backoff = min(60.0, self.respawn_backoff * 2 ** (self._fails[sid] - 1))
                 self._next_allowed[sid] = max(self._next_allowed.get(sid, 0), now + backoff)
                 log.warning("Agente da sessão %s encerrou apos %.0fs%s; novo inicio em %.0fs (falhas seguidas: %d). "
-                            "Veja agente-sessao-%s.log em ProgramData\\ScreenCamONVIF\\logs",
+                            "Veja agente-sessao-%s.log na pasta de logs",
                             sid, lived, f" (codigo de saida 0x{code & 0xFFFFFFFF:08X})" if code is not None else "",
                             backoff, self._fails[sid], sid)
                 self.note("o programa de captura encerrou sozinho"
@@ -109,13 +114,21 @@ class SessionManager:
             self._next_allowed[sid] = now + self.respawn_backoff
             try:
                 new = self.backend.launch_agent(sid)
+            except CannotCapture as exc:
+                self._next_allowed[sid] = now + 10
+                self.note(str(exc))
+                if self._reason != str(exc):
+                    self._reason = str(exc)
+                    log.warning("Sessao %s nao pode ser gravada: %s", sid, exc)
+                new = None
             except Exception as exc:
                 log.exception("Falha ao lançar agente na sessão %s", sid)
-                self.note(f"o Windows nao deixou iniciar a captura: {exc}")
+                self.note(f"o sistema nao deixou iniciar a captura: {exc}")
                 new = None
             if new is not None:
                 self._agents[sid] = new
                 self._started_at[sid] = now
+                self._reason = ""
                 log.info("Agente de captura iniciado na sessão %s", sid)
 
     def failures(self, sid: int) -> int:

@@ -43,7 +43,7 @@ def resolve_encoder(cfg: Config, ffmpeg: str, probe=probe_encoder) -> str:
     codecs = [v.codec] + (["h264"] if v.codec == "h265" else [])
     for codec in codecs:
         if v.encoder == "auto":
-            kinds = list(HW_ORDER if winapi.IS_WINDOWS else ()) + ["cpu"]
+            kinds = list(HW_ORDER if winapi.IS_WINDOWS else ("nvenc",)) + ["cpu"]
         else:
             kinds = [v.encoder, "cpu"] if v.encoder != "cpu" else ["cpu"]
         for kind in kinds:

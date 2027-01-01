@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Configurar câmera e NVR (ScreenCam ONVIF)
+Comment=Define o IP do gravador, a senha da câmera e testa a conexão
+Exec=/usr/bin/screencam-onvif config
+Icon=screencam-onvif
+Terminal=false
+Categories=System;Settings;

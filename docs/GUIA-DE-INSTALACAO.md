@@ -1,6 +1,6 @@
 # ScreenCam ONVIF — Guia de instalação e solução de problemas
 
-Versão do guia: 1.8.1 · Público: técnico que instala o programa em cada computador.
+Versão do guia: 1.9.0 · Público: técnico que instala o programa em cada computador.
 
 O ScreenCam ONVIF faz o computador aparecer para o gravador (NVR) como uma **câmera IP ONVIF**:
 a tela e o áudio vão para o NVR, que grava quando há atividade (mouse/teclado). Roda como
@@ -63,7 +63,7 @@ Sem tela: `ScreenCamONVIF.exe configure`, `test-camera` e `register-nvr` (use `-
 Em um Prompt/PowerShell **como administrador**, na pasta do instalador:
 
 ```
-.\ScreenCamONVIF-Setup-1.8.1.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NVRIP=192.168.25.200 /USER=admin /PASS=<10-caracteres> /ONVIFPORT=80
+.\ScreenCamONVIF-Setup-1.9.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NVRIP=192.168.25.200 /USER=admin /PASS=<10-caracteres> /ONVIFPORT=80
 ```
 
 | Parâmetro | Função | Padrão |

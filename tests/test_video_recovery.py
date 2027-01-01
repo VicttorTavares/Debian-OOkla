@@ -40,6 +40,7 @@ while True:
 
 @pytest.fixture()
 def publisher(tmp_path, monkeypatch):
+    monkeypatch.setattr("screencam.winapi.IS_LINUX", False)  # as falhas simuladas sao as do Windows
     made = []
 
     def make(rules, **video):

@@ -288,7 +288,7 @@ class CaptureAgent:
         self.report_fn = report_fn or (lambda active: None)
         self.session_label = session_label
 
-        audio_sources = [] if (cfg.video.source == "test" or not winapi.IS_WINDOWS) else None
+        audio_sources = [] if (cfg.video.source == "test" or not (winapi.IS_WINDOWS or winapi.IS_LINUX)) else None
         self.mixer = AudioMixer(cfg.audio.system_audio, cfg.audio.microphone, cfg.audio.system_gain,
                                 cfg.audio.mic_gain, sources=audio_sources) if cfg.audio.enabled else None
         self.publisher = FFmpegPublisher(cfg, self.mixer)

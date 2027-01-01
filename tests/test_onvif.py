@@ -190,7 +190,8 @@ def test_durations():
     assert 100 < parse_termination(future) <= 120
 
 
-def test_ffmpeg_and_mediamtx_config():
+def test_ffmpeg_and_mediamtx_config(monkeypatch):
+    monkeypatch.setattr("screencam.winapi.IS_LINUX", False)  # comando do Windows
     cfg = Config()
     cfg.auth.password = "it's"
     geo = VideoGeometry(-1920, 0, 1920, 1080, 1920, 1080)
@@ -820,7 +821,8 @@ def test_session_manager_exponential_backoff_and_exit_code(caplog):
     assert any("0xC0000142" in r.message for r in caplog.records)
 
 
-def test_ffmpeg_cmd_has_no_fragile_input_options():
+def test_ffmpeg_cmd_has_no_fragile_input_options(monkeypatch):
+    monkeypatch.setattr("screencam.winapi.IS_LINUX", False)  # comando do Windows
     """-thread_queue_size foi rejeitado como opcao de entrada pelo FFmpeg novo (Windows real)."""
     from screencam.streamer import VideoGeometry, build_ffmpeg_cmd
     cfg = Config()

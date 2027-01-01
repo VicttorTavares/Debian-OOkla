@@ -11,6 +11,7 @@ import time
 from dataclasses import dataclass
 
 IS_WINDOWS = sys.platform == "win32"
+IS_LINUX = sys.platform.startswith("linux")
 
 
 @dataclass
@@ -44,6 +45,9 @@ def last_input_tick() -> int:
     Usa GetLastInputInfo: detecta qualquer movimento do mouse ou tecla
     pressionada SEM registrar o conteúdo digitado (não é keylogger).
     """
+    if IS_LINUX:
+        from .linux import last_input_tick as linux_tick
+        return linux_tick()
     if not IS_WINDOWS:
         return 0
     info = _LASTINPUTINFO()
@@ -60,6 +64,12 @@ def tick_count() -> int:
 
 
 def virtual_screen() -> Rect:
+    if IS_LINUX:
+        from .linux import screen_size
+        try:
+            return Rect(0, 0, *screen_size())
+        except OSError:  # servico: sem tela (o agente mede a real)
+            return Rect(0, 0, 1920, 1080)
     if not IS_WINDOWS:
         return Rect(0, 0, 1920, 1080)
     u = ctypes.windll.user32
@@ -69,6 +79,12 @@ def virtual_screen() -> Rect:
 
 def monitors() -> list[Rect]:
     """Lista os monitores; o primário vem primeiro."""
+    if IS_LINUX:
+        from .linux import screens
+        try:
+            return [Rect(*s) for s in screens()] or [virtual_screen()]
+        except OSError:
+            return [virtual_screen()]
     if not IS_WINDOWS:
         return [Rect(0, 0, 1920, 1080)]
     from ctypes import wintypes
@@ -124,6 +140,9 @@ def no_window_flags() -> int:
 
 def ensure_admin(args: list[str]) -> bool:
     """True se já é administrador; senão reabre o programa pedindo elevação e retorna False."""
+    if IS_LINUX:
+        from .linux import elevate
+        return elevate(args)
     if not IS_WINDOWS or ctypes.windll.shell32.IsUserAnAdmin():
         return True
     import subprocess
@@ -137,6 +156,15 @@ def hide_console() -> None:
     if IS_WINDOWS:
         ctypes.windll.kernel32.FreeConsole()
         sys.stdout = sys.stderr = None  # sem console, escrever neles daria erro
+
+
+def child_cmd(cmd: list[str]) -> list[str]:
+    """Linha de comando de um programa filho que deve terminar junto com este (no Windows o mesmo é
+    feito depois de abrir, por ``die_with_parent``)."""
+    if IS_LINUX:
+        from .linux import with_parent
+        return with_parent(cmd)
+    return cmd
 
 
 _job = None

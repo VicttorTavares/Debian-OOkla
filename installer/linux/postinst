@@ -1,0 +1,20 @@
+#!/bin/sh
+set -e
+if [ "$1" = configure ]; then
+    install -d -m 700 /etc/screencam-onvif
+    install -d -m 755 /var/lib/screencam-onvif
+    ini=/etc/screencam-onvif/config.ini
+    [ -e "$ini" ] || install -m 600 /opt/screencam-onvif/config.template.ini "$ini"
+    chmod 600 "$ini"
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload
+        # sem senha definida nao ha camera: quem liga o servico e a tela de configuracao
+        if grep -Eq '^password *= *[^ ;#]' "$ini"; then
+            systemctl enable --quiet screencam-onvif
+            systemctl restart screencam-onvif || true
+        else
+            echo "ScreenCam ONVIF instalado. Falta configurar: abra 'Configurar câmera e NVR' no menu"
+            echo "ou execute: sudo screencam-onvif config"
+        fi
+    fi
+fi

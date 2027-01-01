@@ -15,15 +15,84 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install numpy pillow pytest onvif-zeep-async
+      - run: pip install numpy pillow pytest onvif-zeep-async cryptography
       - name: MediaMTX e FFmpeg reais (teste de login RTSP)
         run: |
-          sudo apt-get install -y -q ffmpeg
+          sudo apt-get update -q && sudo apt-get install -y -q ffmpeg xvfb xdotool pulseaudio pulseaudio-utils libxss1 libxinerama1
           V=$(grep -oP 'MediaMtxVersion = "\K[^"]+' scripts/build.ps1)
           mkdir -p vendor && curl -fsSL --retry 5 "https://github.com/bluenviron/mediamtx/releases/download/$V/mediamtx_${V}_linux_amd64.tar.gz" | tar xz -C vendor mediamtx
       - run: python -m pytest -q -rs tests
         env:
           REQUIRE_MEDIAMTX: "1"
+
+  # Compilado no Ubuntu mais antigo atendido: a glibc nao e compativel para tras.
+  installer-linux:
+    runs-on: ubuntu-22.04
+    needs: tests-linux
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt pyinstaller
+      - run: ./scripts/build-linux.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ScreenCamONVIF-Linux
+          path: |
+            installer/Output/*.run
+            installer/Output/*.deb
+
+  # Maquina com systemd e login grafico de verdade.
+  install-test-linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    needs: installer-linux
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ScreenCamONVIF-Linux
+          path: setup
+      - run: sudo CI=true bash scripts/testar-linux.sh setup/*.run
+      - if: always()
+        run: sudo chown -R "$USER" logs-linux
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs-teste-${{ matrix.os }}
+          path: logs-linux
+
+  # Outras distribuicoes (sem systemd no conteiner): dependencias, FFmpeg de cada uma e video real.
+  distros-linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["debian:12", "debian:13", "ubuntu:26.04"]
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    timeout-minutes: 15
+    needs: installer-linux
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ScreenCamONVIF-Linux
+          path: setup
+      - name: Instalar e transmitir a tela
+        shell: bash
+        run: |
+          apt-get update -q >/dev/null && apt-get install -y -q xvfb >/dev/null
+          echo Teste12345A | bash setup/*.run --silencioso --nvr-ip 192.168.25.200 > inst.log 2>&1 || true   # sem systemd o servico nao sobe
+          tail -5 inst.log; screencam-onvif --version || exit 1
+          Xvfb :5 -screen 0 1280x720x24 >/dev/null 2>&1 &
+          sleep 2; export DISPLAY=:5
+          screencam-onvif console --headless > console.log 2>&1 &
+          sleep 5; screencam-onvif test-camera --require-video || { tail -40 console.log; exit 1; }
+          screencam-onvif config --check && echo "[OK] a janela de configuracao abre"
 
   installer-windows:
     runs-on: windows-latest

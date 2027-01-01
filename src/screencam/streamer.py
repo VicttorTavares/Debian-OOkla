@@ -27,7 +27,7 @@ def find_binary(name: str) -> str:
     exe = name + (".exe" if sys.platform == "win32" else "")
     candidates = []
     if getattr(sys, "frozen", False):
-        base = Path(sys.executable).parent
+        base = Path(sys.executable).resolve().parent
         candidates += [base / exe, base / "bin" / exe]
     root = Path(__file__).resolve().parents[2]
     candidates += [root / "vendor" / exe, root / "bin" / exe]
@@ -96,6 +96,13 @@ def build_ffmpeg_cmd(cfg: Config, geo: VideoGeometry, rtsp_url: str, ffmpeg: str
     if v.source == "test":
         cmd += ["-re", "-f", "lavfi", "-i",
                 f"testsrc2=size={geo.src_w}x{geo.src_h}:rate={v.fps}"]
+    elif winapi.IS_LINUX:
+        cmd += ["-f", "x11grab", "-framerate", str(v.fps), "-draw_mouse", "1" if v.draw_mouse else "0"]
+        display = os.environ.get("DISPLAY", ":0")
+        if geo.whole:
+            cmd += ["-i", display]
+        else:
+            cmd += ["-video_size", f"{geo.src_w}x{geo.src_h}", "-i", f"{display}+{geo.src_x},{geo.src_y}"]
     else:
         # Sem -thread_queue_size: nas versoes novas do FFmpeg ele passou a ser opcao de SAIDA e
         # fazia o gdigrab falhar ("cannot be applied to input url desktop").
@@ -109,7 +116,7 @@ def build_ffmpeg_cmd(cfg: Config, geo: VideoGeometry, rtsp_url: str, ffmpeg: str
 
     # ---- entrada de áudio (PCM vindo do mixer via stdin)
     if a.enabled:
-        cmd += ["-f", "s16le", "-ar", "48000", "-ch_layout", "stereo", "-i", "pipe:0"]
+        cmd += ["-f", "s16le", "-ar", "48000", *(("-ac", "2") if winapi.IS_LINUX else ("-ch_layout", "stereo")), "-i", "pipe:0"]
 
     # ---- filtros de vídeo
     filters = []
@@ -372,7 +379,7 @@ class MediaMTX(_ManagedProcess):
         self.conf_path.write_text(build_mediamtx_config(self.cfg, self.auth_url), encoding="utf-8")
         exe = find_binary("mediamtx")
         log.info("Iniciando MediaMTX (RTSP na porta %s)", self.cfg.network.rtsp_port)
-        return subprocess.Popen([exe, str(self.conf_path)], cwd=str(user_runtime_dir()),
+        return subprocess.Popen(winapi.child_cmd([exe, str(self.conf_path)]), cwd=str(user_runtime_dir()),
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, creationflags=winapi.no_window_flags())
 
@@ -400,7 +407,7 @@ class FFmpegPublisher(_ManagedProcess):
         self._frames = 0
         self._last_frame = 0.0
         self._stalled = False
-        self._resumed = False
+        self._resumed = self._resized = False
         self._progress = None
         self.state, self.detail = "iniciando", "a captura da tela esta iniciando"
         self.changes: list[str] = []
@@ -439,7 +446,7 @@ class FFmpegPublisher(_ManagedProcess):
         at = cmd.index("-nostats") + 1
         cmd[at:at] = ["-progress", "pipe:1", "-stats_period", "1"]
         log.info("Iniciando FFmpeg: %s", " ".join(cmd))
-        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE if self.cfg.audio.enabled else subprocess.DEVNULL,
+        proc = subprocess.Popen(winapi.child_cmd(cmd), stdin=subprocess.PIPE if self.cfg.audio.enabled else subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 creationflags=winapi.no_window_flags())
         self._progress = proc.stdout
@@ -481,6 +488,13 @@ class FFmpegPublisher(_ManagedProcess):
                 proc.kill()
                 return
             last = now
+            if winapi.IS_LINUX and self.cfg.video.source != "test" and int(now) % 5 == 0:
+                g, n = self.geometry, compute_geometry(self.cfg)
+                if (g.src_x, g.src_y, g.src_w, g.src_h) != (n.src_x, n.src_y, n.src_w, n.src_h):
+                    self._resized = True  # o x11grab nao acompanha a mudanca de resolucao
+                    log.info("Resolucao da tela mudou para %dx%d; reiniciando a captura", n.src_w, n.src_h)
+                    proc.kill()
+                    return
             if time.monotonic() - self._last_frame > STALL_SECONDS:
                 self._stalled = True
                 log.warning("FFmpeg sem gerar imagem ha %.0fs; reiniciando", STALL_SECONDS)
@@ -500,10 +514,14 @@ class FFmpegPublisher(_ManagedProcess):
             self._resumed = False
             self._set_state("iniciando", "o computador voltou da suspensao; a captura esta reiniciando")
             return 1.0
+        if self._resized:
+            self._resized = False
+            self._set_state("iniciando", "a resolucao da tela mudou; a captura esta reiniciando")
+            return 0.5
         if self._stalled:
             reason = f"a captura abriu, mas nao gerou imagem em {STALL_SECONDS:.0f} s" + (f": {reason}" if useful else "")
         elif "failed to capture image" in text:
-            self._set_state("falhou", "o Windows nao permitiu copiar a tela (tela bloqueada ou janela de seguranca)")
+            self._set_state("falhou", "o sistema nao permitiu copiar a tela (tela bloqueada ou janela de seguranca)")
             return 3.0
         elif any(k in text for k in _NO_SERVER):
             self._set_state("falhou", f"o servidor de video deste PC nao aceitou a conexao: {reason}")

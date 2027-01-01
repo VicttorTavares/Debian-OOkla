@@ -1,4 +1,4 @@
-"""Captura de áudio: som do sistema (WASAPI loopback) + microfone, mixados.
+"""Captura de áudio: som do sistema (WASAPI loopback; PulseAudio/PipeWire no Linux) + microfone, mixados.
 
 O resultado é PCM s16le, 48 kHz, estéreo, entregue em blocos de 20 ms com
 ritmo de relógio real (assim o FFmpeg recebe um fluxo contínuo mesmo quando
@@ -7,6 +7,8 @@ nenhum som está tocando).
 from __future__ import annotations
 
 import logging
+import subprocess
+import sys
 import threading
 import time
 import warnings
@@ -95,7 +97,34 @@ def _com_init():
         pass
 
 
+class _Parec:
+    """Lê uma fonte do PulseAudio/PipeWire com o ``parec``, na mesma forma do soundcard."""
+
+    def __init__(self, device: str):
+        from . import winapi
+        self._cmd = winapi.child_cmd(["parec", "-d", device, "--format=float32le", f"--rate={SAMPLE_RATE}",
+                                      f"--channels={CHANNELS}", "--latency-msec=40", "--client-name=ScreenCam"])
+
+    def __enter__(self):
+        self._p = subprocess.Popen(self._cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE)
+        return self
+
+    def __exit__(self, *_):
+        self._p.kill()
+        self._p.wait()
+
+    def record(self, numframes: int) -> np.ndarray:
+        size = numframes * CHANNELS * 4
+        data = self._p.stdout.read(size)
+        if len(data) < size:
+            raise OSError(self._p.stderr.read().decode("utf-8", "replace").strip()[:200] or "o som do sistema parou")
+        return np.frombuffer(data, dtype="<f4").reshape(-1, CHANNELS)
+
+
 def _system_opener():
+    if sys.platform != "win32":
+        return _Parec("@DEFAULT_MONITOR@")
     import soundcard as sc
     _com_init()
     speaker = sc.default_speaker()
@@ -104,6 +133,11 @@ def _system_opener():
 
 
 def _mic_opener():
+    if sys.platform != "win32":
+        r = subprocess.run(["pactl", "get-default-source"], capture_output=True, text=True, timeout=10)
+        if r.returncode or not r.stdout.strip() or r.stdout.strip().endswith(".monitor"):
+            raise OSError("nenhum microfone encontrado" if r.returncode == 0 else r.stderr.strip())
+        return _Parec("@DEFAULT_SOURCE@")
     import soundcard as sc
     _com_init()
     return sc.default_microphone().recorder(samplerate=SAMPLE_RATE, blocksize=BLOCK)

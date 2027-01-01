@@ -1,11 +1,10 @@
-"""Serviço Windows (SYSTEM) + gerenciamento das sessões de usuário.
+"""Serviço (SYSTEM no Windows, root/systemd no Linux) + gerenciamento das sessões de usuário.
 
 O serviço roda o ServerCore (RTSP/ONVIF/descoberta/gravação/controle) e um
 SessionManager que injeta o agente de captura em cada sessão que deve ser
 gravada, reiniciando-o caso o usuário tente encerrá-lo.
 
-Em outras plataformas (Linux), apenas ``run_service_console`` existe para
-exercitar o ServerCore; o gerenciamento de sessões é específico do Windows.
+No Linux o systemd executa ``service-console`` (run_service_console); a parte do sistema está em linux.py.
 """
 from __future__ import annotations
 
@@ -70,25 +69,34 @@ class ServiceRunner:
             return agent_base_argv() + agent_args(endpoint, token, sid, payload_path)\
                 + (["--safe"] if self.manager.failures(sid) >= 2 else [])
 
+        from .sessions import SessionManager
         if sys.platform == "win32":
-            from .sessions import SessionManager, make_windows_backend
+            from .sessions import make_windows_backend
             backend = make_windows_backend(agent_argv)
-            self.manager = SessionManager(backend, self.cfg.service.capture_scope,
-                                          note=lambda t: self.core.on_video({"state": "sem captura", "detail": t}))
-            self.manager.start()
-            log.info("Gerenciador de sessoes ativo (scope=%s)", self.cfg.service.capture_scope)
         else:
-            log.warning("Gerenciamento de sessoes indisponivel fora do Windows; "
-                        "nenhum agente sera injetado (use o modo console para capturar).")
+            from . import linux
+            backend = linux.LinuxSessionBackend(agent_argv)
+            if linux.installed():
+                st = read_status_file()
+                linux.restrict_ports(self.cfg.network.nvr_ip, [*(st.get("onvif_ports") or [self.cfg.network.onvif_port]),
+                                                               self.cfg.network.rtsp_port])
+        self.manager = SessionManager(backend, self.cfg.service.capture_scope,
+                                      note=lambda t: self.core.on_video({"state": "sem captura", "detail": t}))
+        self.manager.start()
+        log.info("Gerenciador de sessoes ativo (scope=%s)", self.cfg.service.capture_scope)
 
     def stop(self) -> None:
         if self.manager:
             self.manager.stop()
         self.core.stop()
+        if sys.platform != "win32":
+            from . import linux
+            if linux.installed():
+                linux.unrestrict_ports()
 
 
 def run_service_console(cfg: Config) -> int:
-    """Executa o serviço em primeiro plano (depuração no Windows; no Linux sem captura)."""
+    """Executa o serviço em primeiro plano (depuração no Windows; é o serviço do systemd no Linux)."""
     import signal
     runner = ServiceRunner(cfg)
     runner.start()
@@ -183,7 +191,17 @@ def read_status_file() -> dict:
         return {}
 
 
+def read_runtime_video() -> dict:
+    try:
+        return json.loads((program_data_dir() / "runtime" / "video.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
 def service_exists() -> bool:
+    if sys.platform != "win32":
+        from . import linux
+        return linux.service_state() != ""
     import win32service
     import win32serviceutil
     try:
@@ -195,6 +213,10 @@ def service_exists() -> bool:
 
 def stop_service_quiet(timeout: int = 20) -> None:
     """Para o servico se estiver rodando; nao falha se ja estiver parado/inexistente."""
+    if sys.platform != "win32":
+        from . import linux
+        linux.stop_service()
+        return
     import win32service
     import win32serviceutil
     try:
@@ -207,6 +229,10 @@ def stop_service_quiet(timeout: int = 20) -> None:
 
 
 def remove_service() -> None:
+    if sys.platform != "win32":
+        from . import linux
+        linux.uninstall()
+        return
     import time
     import win32serviceutil
     stop_service_quiet()
@@ -220,6 +246,9 @@ def remove_service() -> None:
 
 def start_service_wait(timeout: int = 30) -> tuple[bool, str]:
     """Inicia o servico e espera ficar em execucao. Retorna (ok, mensagem)."""
+    if sys.platform != "win32":
+        from . import linux
+        return linux.start_service()
     import win32service
     import win32serviceutil
     try:
@@ -236,6 +265,10 @@ def start_service_wait(timeout: int = 30) -> tuple[bool, str]:
 
 def install_service(config_path: str | None = None) -> int:
     """Instala o servico (idempotente: se ja existir, remove e reinstala)."""
+    if sys.platform != "win32":
+        from . import linux
+        linux.start_service()  # a unidade vem no pacote
+        return 0
     cls, win32serviceutil = build_service_class(config_path)
     import subprocess
     import win32service

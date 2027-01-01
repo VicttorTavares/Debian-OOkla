@@ -83,11 +83,15 @@ def apply_settings(s: dict, step: Callable[[str], None] = print, path=None) -> N
     back = load_config(p)
     if (back.auth.username, back.auth.password) != (s["username"], s["password"]):
         raise SetupError("A senha gravada nao confere ao ser relida; nada foi reiniciado.")
-    if not winapi.IS_WINDOWS:
-        return
+    if winapi.IS_LINUX:
+        from . import linux
+        if not linux.installed():
+            return
+        warning = linux.ensure_xorg()
+    else:
+        step("Liberando o firewall...")
+        set_firewall(s["nvr_ip"])
     restrict_acl(p)
-    step("Liberando o firewall...")
-    set_firewall(s["nvr_ip"])
     step("Reiniciando o servico...")
     from . import service as svc
     if svc.service_exists():
@@ -103,6 +107,16 @@ def apply_settings(s: dict, step: Callable[[str], None] = print, path=None) -> N
         if read_runtime("status"):
             break
         time.sleep(1)
+    if winapi.IS_LINUX:
+        step("Liberando o firewall...")
+        st = read_runtime("status") or {}
+        try:
+            linux.open_ports(s["nvr_ip"], [*(st.get("onvif_ports") or [s["onvif_port"]]),
+                                           st.get("rtsp_port") or s["rtsp_port"]])
+        except OSError as exc:
+            raise SetupError(f"Firewall: {exc}") from exc
+        if warning:
+            step("ATENCAO: " + warning)
 
 
 def video_reason() -> str:
@@ -170,8 +184,11 @@ def _capture_tests() -> str:
     from .encoders import resolve_encoder
     from .streamer import build_ffmpeg_cmd, compute_geometry, find_binary
     winapi.enable_dpi_awareness()
+    if winapi.IS_LINUX:
+        from .linux import use_active_display
+        use_active_display()
     ff = find_binary("ffmpeg")
-    out = [f"monitores: {winapi.monitors()}" if winapi.IS_WINDOWS else "monitores: -"]
+    out = [f"monitores: {winapi.monitors()}"]
     cfg = load_config()
     cfg.audio.enabled = False
     wanted = cfg.video.encoder
@@ -200,7 +217,11 @@ def make_report(dest: Path | None = None) -> Path:
     import zipfile
     from .doctor import run_doctor
     if dest is None:
-        dest = Path(os.environ.get("PUBLIC", str(Path.home()))) / ("Desktop" if winapi.IS_WINDOWS else "")
+        if winapi.IS_LINUX:
+            from .linux import report_dir
+            dest = report_dir()
+        else:
+            dest = Path(os.environ.get("PUBLIC", str(Path.home()))) / "Desktop"
     path = dest / time.strftime("ScreenCam-relatorio-%Y%m%d-%H%M%S.zip")
     base = program_data_dir()
     users = Path(os.environ.get("SystemDrive", "C:") + "\\Users") if winapi.IS_WINDOWS else None
@@ -224,4 +245,8 @@ def make_report(dest: Path | None = None) -> Path:
             z.writestr("teste-captura.txt", _capture_tests())
         except Exception as exc:
             z.writestr("teste-captura.txt", f"{type(exc).__name__}: {exc}")
+    if winapi.IS_LINUX:
+        from .linux import real_user
+        if who := real_user():
+            os.chown(path, who.pw_uid, who.pw_gid)
     return path
