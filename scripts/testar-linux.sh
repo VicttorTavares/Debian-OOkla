@@ -8,15 +8,19 @@ run=$(readlink -f "$1"); saida=$PWD/logs-linux; mkdir -p "$saida"
 U=operador; S1=Teste12345A; S2=NovaSenha_99; NVR=192.168.25.200
 exec > >(tee "$saida/teste.log") 2>&1
 passo() { echo; echo "=== $(date +%T) $*"; }
-falha() {
-    echo "[FALHA] $*"
+erros=0; fatal=1
+despejo() {
     loginctl list-sessions; tail -40 /var/lib/screencam-onvif/logs/service.log
     tail -30 /var/lib/screencam-onvif/logs/agente-sessao-*.log; cat /var/lib/screencam-onvif/runtime/video.json
     cp -r /var/lib/screencam-onvif/logs "$saida/"; journalctl -u lightdm -n 20 --no-pager
-    exit 1
+}
+falha() {  # depois de instalado, anota e segue, para mostrar tudo de uma vez
+    echo "[FALHA] $*"; erros=$((erros + 1))
+    [ $erros -gt 1 ] || despejo
+    [ $fatal = 0 ] || exit 1
 }
 ok() { echo "[OK] $*"; }
-no_usuario() { sudo -u $U env -C / HOME=/home/$U DISPLAY=:0 XAUTHORITY=/home/$U/.Xauthority XDG_RUNTIME_DIR=/run/user/$(id -u $U) "$@"; }
+no_usuario() { sudo -u $U env -i -C / PATH=/usr/bin:/bin HOME=/home/$U USER=$U DISPLAY=:0 XAUTHORITY=/home/$U/.Xauthority XDG_RUNTIME_DIR=/run/user/$(id -u $U) "$@"; }
 espera() { local n=$1; shift; for _ in $(seq "$n"); do "$@" >/dev/null 2>&1 && return 0; sleep 1; done; return 1; }
 video() { screencam-onvif test-camera --require-video; }
 
@@ -67,6 +71,7 @@ grep -q $S1 /etc/screencam-onvif/config.ini && falha "senha em texto"
 [ "$(stat -c '%a %U' /etc/screencam-onvif/config.ini)" = "600 root" ] || falha "permissão do config.ini"
 ok "senha cifrada e arquivo só do administrador"
 
+fatal=0
 passo "A imagem é mesmo a tela do usuário"
 ffmpeg -loglevel error -y -rtsp_transport tcp -i rtsp://127.0.0.1:8554/screen -t 8 -vf fps=1 -update 1 "$saida/quadro.png" < /dev/null || falha "ler o vídeo"
 cor=$(ffmpeg -loglevel error -i "$saida/quadro.png" -vf crop=200:200:600:400,scale=1:1 -f rawvideo -pix_fmt rgb24 - < /dev/null | od -An -tu1)
@@ -143,4 +148,5 @@ for d in /etc/screencam-onvif /var/lib/screencam-onvif /opt/screencam-onvif; do 
 nft list table inet screencam_onvif 2>/dev/null && falha "sobrou regra nft"
 ufw status | grep "$NVR" && falha "sobrou regra do ufw"
 ok "tudo removido"
-echo; echo "TODOS OS PASSOS OK"
+echo; [ $erros = 0 ] || { echo "$erros FALHA(S)"; exit 1; }
+echo "TODOS OS PASSOS OK"
