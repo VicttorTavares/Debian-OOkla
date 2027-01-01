@@ -33,8 +33,8 @@ def screen(monkeypatch):
     p = subprocess.Popen(["Xvfb", "-noreset", "-displayfd", str(w), "-screen", "0", "1280x720x24"], pass_fds=(w,),
                          stderr=subprocess.DEVNULL)
     os.close(w)
-    display = ":" + os.read(r, 20).decode().strip()
-    os.close(r)
+    with os.fdopen(r) as f:  # ate o fim da linha: fechar antes disso derruba o Xvfb
+        display = ":" + f.readline().strip()
     monkeypatch.setenv("DISPLAY", display)
     monkeypatch.setattr(linux, "_idle", linux.IdleClock())
     yield display
