@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import sys
 import threading
 from pathlib import Path
@@ -126,6 +127,15 @@ def _load_pywin32():
     return win32serviceutil, win32service, servicemanager
 
 
+def _event_log(write, text: str) -> None:
+    """Anota no Visualizador de Eventos. É só informativo: o Windows às vezes recusa (acesso negado)
+    e isso não pode derrubar o serviço."""
+    try:
+        write(text)
+    except Exception as exc:
+        log.warning("Visualizador de Eventos indisponivel: %s", exc)
+
+
 def build_service_class(config_path: str | None = None):
     win32serviceutil, win32service, servicemanager = _load_pywin32()
 
@@ -157,12 +167,14 @@ def build_service_class(config_path: str | None = None):
                     log.warning("ATENCAO: senha padrao em uso; altere [auth] password.")
                 self.runner = ServiceRunner(cfg)
                 self.runner.start()
-                servicemanager.LogInfoMsg(f"{APP_NAME} iniciado.")
+                _event_log(servicemanager.LogInfoMsg, f"{APP_NAME} iniciado.")
                 win32event.WaitForSingleObject(self._stop_evt, win32event.INFINITE)
             except Exception:
                 log.exception("Erro fatal no servico")
-                servicemanager.LogErrorMsg("Falha ao iniciar ScreenCam ONVIF; veja o log.")
-                raise
+                _event_log(servicemanager.LogErrorMsg, "Falha no ScreenCam ONVIF; veja o log.")
+                # sair sem avisar "parado" e o que faz o Windows reiniciar o servico sozinho
+                logging.shutdown()
+                os._exit(1)
 
     return ScreenCamService, win32serviceutil
 

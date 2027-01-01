@@ -240,15 +240,16 @@ class _ManagedProcess:
             p, self.proc = self.proc, None
         if p and p.poll() is None:
             try:
-                if p.stdin:
-                    try:
-                        p.stdin.close()
-                    except OSError:
-                        pass
                 p.terminate()
                 p.wait(timeout=5)
             except Exception:
                 p.kill()
+            # so depois: com o mixer preso escrevendo num FFmpeg parado, fechar antes travava para sempre
+            if p.stdin:
+                try:
+                    p.stdin.close()
+                except (OSError, ValueError):
+                    pass
         if p:
             self._on_stopped()
 

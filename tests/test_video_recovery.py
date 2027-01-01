@@ -230,3 +230,31 @@ def test_audio_never_falls_behind_the_clock():
     lag = (time.monotonic() - t) - sent[0] / SAMPLE_RATE
     m.stop()
     assert abs(lag) < 0.15 + BLOCK / SAMPLE_RATE, f"atraso de {lag:.2f}s"
+
+
+def test_stopping_does_not_hang_when_ffmpeg_stopped_reading_audio(tmp_path, monkeypatch):
+    """O agente dizia "encerrando" e ficava vivo: o mixer estava preso escrevendo no FFmpeg."""
+    import subprocess
+    from screencam.audio import AudioMixer
+    cfg = Config()
+    mixer = AudioMixer(False, False, sources=[])
+    p = streamer.FFmpegPublisher(cfg, mixer)
+    monkeypatch.setattr(p, "_spawn", lambda: subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE))
+    mixer.start()
+    p.start()
+    time.sleep(3)  # o canal (64 KB) enche em menos de 1 s de audio
+    t = threading.Thread(target=p.shutdown, daemon=True)
+    t.start()
+    t.join(10)
+    mixer.stop()
+    assert not t.is_alive()
+
+
+def test_event_log_refusal_does_not_stop_the_service():
+    from screencam.service import _event_log
+
+    def refuse(_text):
+        raise OSError(5, "Access is denied")
+    _event_log(refuse, "iniciado")
