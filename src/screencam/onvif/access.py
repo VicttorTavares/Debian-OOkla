@@ -5,6 +5,7 @@ em qual porta, e o motivo exato da recusa. Nunca registra senhas.
 """
 from __future__ import annotations
 
+import hmac
 import json
 import logging
 import threading
@@ -13,6 +14,7 @@ from pathlib import Path
 
 log = logging.getLogger(__name__)
 MAX_ENTRIES = 60
+LOGIN_VALID = 24 * 3600.0  # quanto vale, para o video, um login ONVIF aceito
 
 
 class AccessLog:
@@ -21,7 +23,17 @@ class AccessLog:
         self._entries: dict[tuple, dict] = {}
         self._lock = threading.Lock()
         self._last_flush = 0.0
+        self._logins: dict[str, float] = {}  # ip -> ultimo login ONVIF aceito
         self._timer: threading.Timer | None = None
+
+    def logged_in(self, ip: str) -> None:
+        with self._lock:
+            self._logins[ip] = time.monotonic()
+
+    def has_login(self, ip: str) -> bool:
+        with self._lock:
+            at = self._logins.get(ip)
+        return at is not None and time.monotonic() - at < LOGIN_VALID
 
     def record(self, ip: str, service: str, op: str, ok: bool, reason: str = "") -> None:
         key = (ip, service, ok, reason)
@@ -66,3 +78,33 @@ class AccessLog:
             self.path.write_text(json.dumps(self.entries(), ensure_ascii=False), encoding="utf-8")
         except OSError:
             log.debug("Nao foi possivel gravar %s", self.path, exc_info=True)
+
+
+def video_allowed(cfg, access: AccessLog, req: dict) -> bool:
+    """Decide quem pode ler ou publicar o video (consultado pelo MediaMTX a cada conexao).
+
+    Quem ja provou a senha por ONVIF le o video a partir do mesmo IP. Motivo: firmwares Hikvision
+    antigos (ex.: DS-7108NI, V3.4.96) assinam o SETUP com um endereco diferente do pedido, e o
+    MediaMTX responde "authentication failed" com a senha certa. Os demais informam usuario e senha.
+    """
+    from .auth import refusal_reason
+    ip, user, password = (str(req.get(k) or "") for k in ("ip", "user", "password"))
+    local = ip in ("127.0.0.1", "::1")
+    if req.get("action") != "read":
+        return local and req.get("action") == "publish"
+    a = cfg.auth
+    if local or not a.enabled:
+        return True
+    if not a.password:
+        return False
+    if password:
+        if user == a.username and hmac.compare_digest(password.encode(), a.password.encode()):
+            return True
+        access.record(ip, "VIDEO", "RTSP", False, refusal_reason(user, a.username, a.password))
+        return False
+    if access.has_login(ip):
+        return True
+    if user:
+        access.record(ip, "VIDEO", "RTSP", False, "este equipamento ainda nao fez login por ONVIF; "
+                                                  "cadastre a camera como ONVIF")
+    return False

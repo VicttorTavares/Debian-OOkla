@@ -18,9 +18,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from screencam import nvrcheck, streamer  # noqa: E402
 from screencam.config import Config, credential_error, load_config, update_config  # noqa: E402
+from screencam.control import ActivityAggregator, ControlServer  # noqa: E402
 from screencam.hikvision import CHANNELS, HikvisionNvr, NvrError  # noqa: E402
 from screencam.netutil import udp_pair  # noqa: E402
-from screencam.onvif.access import AccessLog  # noqa: E402
+from screencam.onvif.access import AccessLog, video_allowed  # noqa: E402
 from screencam.onvif.events import EventBroker  # noqa: E402
 from screencam.onvif.server import VS, VSC, OnvifContext, OnvifServer  # noqa: E402
 
@@ -73,8 +74,8 @@ def test_missing_password_never_grants_access(cam):
     """Senha que nao pode ser decifrada vira vazia: login com senha vazia NAO pode ser aceito."""
     cam.ctx.cfg.auth.password = ""
     assert nvrcheck.soap("127.0.0.1", cam.port, DEV, INFO, "admin", "")[0] == 400
-    yml = streamer.build_mediamtx_config(cam.ctx.cfg)
-    assert "user: 'admin'" not in yml
+    cam.ctx.access.logged_in("192.168.25.200")
+    assert not video_allowed(cam.ctx.cfg, cam.ctx.access, {"ip": "192.168.25.200", "action": "read"})
 
 
 def test_non_ascii_password_is_refused_not_an_error(cam):
@@ -113,7 +114,7 @@ def test_rtp_port_is_always_even():
         assert rtp % 2 == 0 and rtcp == rtp + 1
     cfg = Config()
     cfg.auth.password, cfg.network.rtsp_port = PW, 8555
-    assert int(re.search(r"rtpAddress: :(\d+)", streamer.build_mediamtx_config(cfg))[1]) % 2 == 0
+    assert int(re.search(r"rtpAddress: :(\d+)", streamer.build_mediamtx_config(cfg, "http://x"))[1]) % 2 == 0
 
 
 @pytest.mark.parametrize("pw,ok", [("1234567890", True), ("Abc_123-@!x", True), ("curta", False),
@@ -229,7 +230,10 @@ def video(cam, tmp_path, monkeypatch):
     # publicacao so por 127.0.0.1; o "NVR" le por outro IP local, como na rede real
     cfg.network.bind_ip = "0.0.0.0"
     monkeypatch.setattr(streamer, "user_runtime_dir", lambda: tmp_path)
-    m = streamer.MediaMTX(cfg, cam.ctx.access)
+    ctl = ControlServer(0, "t", ActivityAggregator(lambda a: None),
+                        video_auth=lambda r: video_allowed(cfg, cam.ctx.access, r))
+    ctl.start()
+    m = streamer.MediaMTX(cfg, cam.ctx.access, ctl.video_auth_url)
     m.start()
     for _ in range(50):
         with socket.socket() as s:
@@ -245,6 +249,7 @@ def video(cam, tmp_path, monkeypatch):
     pub.kill()
     pub.wait()
     m.shutdown()
+    ctl.stop()
 
 
 def lan_ip() -> str:
@@ -261,9 +266,9 @@ def test_real_rtsp_login(video):
             break
         time.sleep(0.5)
     assert (st, asked) == (200, True) and "m=video" in sdp
-    assert nvrcheck.rtsp_describe(url, "admin", PW, "basic")[0] == 200
-    for scheme in ("digest", "basic"):
-        assert nvrcheck.rtsp_describe(url, "admin", "senhaErrada1", scheme)[0] == 401
+    assert nvrcheck.rtsp_describe(url, "admin", "senhaErrada1")[0] == 401
+    assert nvrcheck.rtsp_play(url, "admin", "senhaErrada1") == ("DESCRIBE", 401)
+    assert nvrcheck.rtsp_play(url, "admin", PW) == ("", 200)
     # cliente RTSP independente (ffmpeg) lendo o video com login
     r = subprocess.run([streamer.find_binary("ffmpeg"), "-v", "error", "-rtsp_transport", "tcp", "-i",
                         url.replace("rtsp://", f"rtsp://admin:{PW}@"), "-frames:v", "3", "-f", "null", "-"],
@@ -272,7 +277,7 @@ def test_real_rtsp_login(video):
     time.sleep(1)
     log = video.ctx.access.entries()
     assert any(e["service"] == "VIDEO" and e["ok"] for e in log), log
-    assert any(e["service"] == "VIDEO" and "senha incorretos" in e["reason"] for e in log), log
+    assert any(e["service"] == "VIDEO" and "senha incorreta" in e["reason"] for e in log), log
 
 
 def test_agent_accepts_token_starting_with_dash(tmp_path, capsys):
@@ -298,3 +303,59 @@ def test_configure_reads_password_with_powershell_bom(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "stdin", stdin)
     assert cli.main(["configure", "--password-stdin", "--port", "8000"]) == 0
     assert (got["password"], got["onvif_port"]) == ("NovaSenha_99", 8000)
+
+
+def test_old_hikvision_that_signs_setup_with_another_address(video, caplog):
+    """Caso real (DS-7108NI-Q1/M V3.4.96): DESCRIBE aceito e SETUP recusado com a senha certa."""
+    import logging
+    caplog.set_level(logging.INFO)
+    ip, port = lan_ip(), video.ctx.cfg.network.rtsp_port
+    url = f"rtsp://{ip}:{port}/screen"
+
+    def old_nvr(uri):
+        """Assina tudo com ``uri``, usando digest mesmo que o servidor so ofereca basic."""
+        sign = lambda m: nvrcheck.digest_header('Digest realm="x", nonce="y"', m, uri, "admin", PW)  # noqa: E731
+        with socket.create_connection((ip, port), timeout=8) as s:
+            nvrcheck._rtsp_request(s, "OPTIONS", url, 1)
+            st, _, sdp = nvrcheck._rtsp_request(s, "DESCRIBE", url, 2, sign("DESCRIBE"))
+            if st != 200:
+                return st
+            track = re.search(r"m=video.*?a=control:(\S+)", sdp, re.S)[1]
+            track = track if track.startswith("rtsp") else f"{url}/{track}"
+            return nvrcheck._rtsp_request(s, "SETUP", track, 3, sign("SETUP"),
+                                          "Transport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n")[0]
+
+    for _ in range(40):
+        if nvrcheck.rtsp_describe(url, "admin", PW)[0] == 200:
+            break
+        time.sleep(0.5)
+    uris = (url, f"rtsp://{ip}/screen", "/screen/outra", f"rtsp://{ip}:{port}/")
+    assert old_nvr(uris[0]) == 401  # antes do login ONVIF continua bloqueado
+    video.ctx.access.logged_in(ip)
+    assert [old_nvr(u) for u in uris] == [200] * 4
+    assert nvrcheck.rtsp_play(url, "admin", "senhaErrada1")[1] in (200, 401)
+    time.sleep(1)
+    assert "SETUP" in caplog.text and "-> 200 OK" in caplog.text, caplog.text[-3000:]
+    assert PW not in caplog.text and "YWRtaW46" not in caplog.text  # nem a senha, nem ela em base64
+
+
+def test_video_access_rules():
+    cfg, log = Config(), AccessLog()
+    cfg.auth.username, cfg.auth.password = "vto", PW
+    nvr, other = "192.168.25.200", "192.168.25.9"
+
+    def ask(ip, action="read", user="", password=""):
+        return video_allowed(cfg, log, {"ip": ip, "action": action, "user": user, "password": password})
+    log.logged_in(nvr)
+    assert ask(nvr) and ask(nvr, user="vto")               # ja provou a senha por ONVIF
+    assert not ask(other) and not ask(other, user="vto")   # outro IP nao aproveita o login
+    assert ask(other, user="vto", password=PW) and not ask(other, user="vto", password="errada1234")
+    assert not ask(nvr, "publish") and ask("127.0.0.1", "publish") and not ask("127.0.0.1", "api")
+
+
+def test_onvif_login_opens_the_video_only_when_password_is_right(cam):
+    nvrcheck.soap("127.0.0.1", cam.port, DEV, INFO, "admin", "errada12345")
+    nvrcheck.soap("127.0.0.1", cam.port, DEV, '<GetSystemDateAndTime xmlns="http://www.onvif.org/ver10/device/wsdl"/>')
+    assert not cam.ctx.access.has_login("127.0.0.1")
+    nvrcheck.soap("127.0.0.1", cam.port, DEV, INFO, "admin", PW)
+    assert cam.ctx.access.has_login("127.0.0.1")

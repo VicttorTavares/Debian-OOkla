@@ -24,7 +24,7 @@ from .activity import ActivityMonitor
 from .audio import AudioMixer
 from .config import APP_NAME, APP_VERSION, Config, program_data_dir, user_runtime_dir
 from .control import ActivityAggregator, ControlClient, ControlServer
-from .onvif.access import AccessLog
+from .onvif.access import AccessLog, video_allowed
 from .onvif.discovery import Discovery
 from .onvif.events import EventBroker
 from .onvif.server import VS, VSC, OnvifContext, OnvifServer, scopes
@@ -79,12 +79,13 @@ class ServerCore:
         self.wanted_ports = {"onvif": cfg.network.onvif_port, "rtsp": wanted_rtsp}
 
         self.access = AccessLog(program_data_dir() / "runtime" / "acessos.json")
-        self.mediamtx = MediaMTX(cfg, self.access)
         self.broker = EventBroker(VS, VSC)
         self.aggregator = ActivityAggregator(self._on_motion)
         self.control = ControlServer(cfg.service.control_port, self.control_token,
                                      self.aggregator, status_fn=self.status, on_geometry=self._on_geometry,
-                                     on_video=self.on_video)
+                                     on_video=self.on_video,
+                                     video_auth=lambda req: video_allowed(cfg, self.access, req))
+        self.mediamtx = MediaMTX(cfg, self.access, self.control.video_auth_url)
         self.snapshot = SnapshotProvider(cfg, lambda: self._geometry)
         self.ctx = OnvifContext(cfg, lambda: self._geometry, self.snapshot.jpeg, self.broker, self.access)
         self.onvif = self._bind_onvif()
@@ -233,8 +234,8 @@ class ServerCore:
                  self.cfg.audio.codec if self.cfg.audio.enabled else "desativado")
         self._diagnose_network()
         self.write_status_file()
+        self.control.start()  # antes do MediaMTX, que consulta nele quem pode ver o video
         self.mediamtx.start()
-        self.control.start()
         self.onvif.start()
         if self.discovery:
             try:

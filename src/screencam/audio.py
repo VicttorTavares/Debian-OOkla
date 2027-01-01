@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+import warnings
 from collections import deque
 from typing import Callable
 
@@ -69,6 +70,8 @@ class _Source:
         return out
 
     def _run(self):
+        # num PC lento este aviso sai dezenas de vezes por segundo e enche o log
+        warnings.filterwarnings("ignore", message="data discontinuity")
         backoff = 1.0
         while not self._stop.is_set():
             try:
@@ -120,6 +123,7 @@ class AudioMixer:
                 sources.append(_Source("microfone", mic_gain, _mic_opener))
         self.sources = sources
         self._sink: Callable[[bytes], None] | None = None
+        self._sink_since, self._sent = 0.0, 0
         self._sink_lock = threading.Lock()
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="audio-mixer", daemon=True)
@@ -136,28 +140,32 @@ class AudioMixer:
 
     def set_sink(self, sink: Callable[[bytes], None] | None):
         with self._sink_lock:
-            self._sink = sink
+            self._sink, self._sink_since, self._sent = sink, time.monotonic(), 0
 
     def _run(self):
+        """Entrega exatamente tanto audio quanto tempo passou desde que o FFmpeg abriu.
+
+        Um atraso e reposto, nunca descartado: com o audio atrasado, o FFmpeg segura o video para
+        esperar por ele e a imagem congela de vez depois de alguns minutos."""
         period = BLOCK / SAMPLE_RATE
-        next_t = time.monotonic()
         while not self._stop.is_set():
+            with self._sink_lock:
+                sink, since, sent = self._sink, self._sink_since, self._sent
+            delay = since + sent * period - time.monotonic()
+            if sink is None or delay > 0:
+                self._stop.wait(min(delay, period) if sink else period)
+                continue
             mix = np.zeros((BLOCK, CHANNELS), dtype=np.float32)
             for s in self.sources:
                 mix += s.take(BLOCK)
             pcm = (np.clip(mix, -1.0, 1.0) * 32767).astype("<i2").tobytes()
+            try:
+                sink(pcm)
+            except Exception:
+                with self._sink_lock:
+                    if self._sink is sink:
+                        self._sink = None
+                continue
             with self._sink_lock:
-                sink = self._sink
-            if sink is not None:
-                try:
-                    sink(pcm)
-                except Exception:
-                    with self._sink_lock:
-                        if self._sink is sink:
-                            self._sink = None
-            next_t += period
-            delay = next_t - time.monotonic()
-            if delay > 0:
-                time.sleep(delay)
-            elif delay < -0.5:  # atrasou demais (sistema suspenso etc.)
-                next_t = time.monotonic()
+                if self._sink is sink:
+                    self._sent += 1

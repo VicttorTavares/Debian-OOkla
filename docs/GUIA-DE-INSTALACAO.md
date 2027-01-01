@@ -1,6 +1,6 @@
 # ScreenCam ONVIF — Guia de instalação e solução de problemas
 
-Versão do guia: 1.8.0 · Público: técnico que instala o programa em cada computador.
+Versão do guia: 1.8.1 · Público: técnico que instala o programa em cada computador.
 
 O ScreenCam ONVIF faz o computador aparecer para o gravador (NVR) como uma **câmera IP ONVIF**:
 a tela e o áudio vão para o NVR, que grava quando há atividade (mouse/teclado). Roda como
@@ -63,7 +63,7 @@ Sem tela: `ScreenCamONVIF.exe configure`, `test-camera` e `register-nvr` (use `-
 Em um Prompt/PowerShell **como administrador**, na pasta do instalador:
 
 ```
-.\ScreenCamONVIF-Setup-1.8.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NVRIP=192.168.25.200 /USER=admin /PASS=<10-caracteres> /ONVIFPORT=80
+.\ScreenCamONVIF-Setup-1.8.1.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /NVRIP=192.168.25.200 /USER=admin /PASS=<10-caracteres> /ONVIFPORT=80
 ```
 
 | Parâmetro | Função | Padrão |
@@ -258,6 +258,9 @@ Na 1.7.1: atualizar com a captura rodando podia travar o Windows (fechamento for
 
 Na 1.8.0: uma falha na captura repetia o mesmo comando para sempre e a tela culpava "nenhum usuário conectado";
 o proxy do Windows podia derrubar a captura a cada 15 s.
+
+Na 1.8.1 (relatório real de um DS-7108NI-Q1/M V3.4.96): o gravador passava no login e era recusado ao abrir o vídeo, com a
+senha certa; agora quem fez login por ONVIF lê o vídeo a partir do mesmo IP. E o áudio atrasado congelava a imagem em minutos.
 
 **Ainda não validado:** o cadastro pela API do Hikvision (testado só com gravador simulado), cadastro em um NVR Hikvision/Intelbras **físico** (a esteira não tem gravador), e
 captura com GPU/placa de áudio reais. Ao instalar no primeiro NVR real, registre aqui o modelo/firmware e o resultado.

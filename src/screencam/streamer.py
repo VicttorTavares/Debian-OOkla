@@ -142,51 +142,20 @@ def build_ffmpeg_cmd(cfg: Config, geo: VideoGeometry, rtsp_url: str, ffmpeg: str
     return cmd
 
 
-def build_mediamtx_config(cfg: Config) -> str:
-    """Gera o mediamtx.yml (compatível com MediaMTX v1.21.x)."""
+def build_mediamtx_config(cfg: Config, auth_url: str) -> str:
+    """Gera o mediamtx.yml (compatível com MediaMTX v1.21.x). Quem pode ler ou publicar é decidido
+    pelo serviço em ``auth_url`` (onvif.access.video_allowed)."""
     n = cfg.network
-    users = [
-        "  - user: any",
-        "    pass:",
-        "    ips: ['127.0.0.1', '::1']",
-        "    permissions:",
-        "      - action: publish",
-        "        path:",
-        "      - action: read",
-        "        path:",
-    ]
-    # Sem filtro de IP aqui: o MediaMTX responderia "authentication failed", igual a senha errada,
-    # quando o nvr_ip foi digitado errado. A restricao ao IP do NVR e feita no firewall.
-    read_ips = "[]"
     if cfg.auth.enabled and not cfg.auth.password:
         log.error("Senha da camera ausente: a leitura RTSP pela rede fica bloqueada ate configurar uma.")
-    elif cfg.auth.enabled:
-        users += [
-            f"  - user: {_yaml_str(cfg.auth.username)}",
-            f"    pass: {_yaml_str(cfg.auth.password)}",
-            f"    ips: {read_ips}",
-            "    permissions:",
-            "      - action: read",
-            "        path:",
-        ]
-    else:
-        users += [
-            "  - user: any",
-            "    pass:",
-            f"    ips: {read_ips}",
-            "    permissions:",
-            "      - action: read",
-            "        path:",
-        ]
     rtp, rtcp = udp_pair(min(n.rtsp_port + 2446, 65000), n.bind_ip)
     lines = [
-        "logLevel: info",
+        "logLevel: debug",  # mostra cada passo RTSP; _pipe_log aproveita so o resumo
         "logDestinations: [stdout]",
         "readTimeout: 10s",
         "writeTimeout: 10s",
-        "authMethod: internal",
-        "authInternalUsers:",
-        *users,
+        "authMethod: http",
+        f"authHTTPAddress: {auth_url}",
         "api: false",
         "metrics: false",
         "pprof: false",
@@ -196,7 +165,7 @@ def build_mediamtx_config(cfg: Config) -> str:
         f"rtspAddress: {_listen(n.bind_ip, n.rtsp_port)}",
         f"rtpAddress: {_listen(n.bind_ip, rtp)}",
         f"rtcpAddress: {_listen(n.bind_ip, rtcp)}",
-        "rtspAuthMethods: [basic, digest]",
+        "rtspAuthMethods: [basic]",
         "rtmp: false",
         "hls: false",
         "webrtc: false",
@@ -211,10 +180,6 @@ def build_mediamtx_config(cfg: Config) -> str:
 
 def _listen(ip: str, port: int) -> str:
     return f"{'' if ip in ('0.0.0.0', '') else ip}:{port}"
-
-
-def _yaml_str(s: str) -> str:
-    return "'" + s.replace("'", "''") + "'"
 
 
 class _ManagedProcess:
@@ -331,17 +296,24 @@ class _ManagedProcess:
             backoff = min(backoff * 2, 30)
 
 
+_LOG_START = re.compile(r"\d{4}/\d\d/\d\d \d\d:\d\d:\d\d ")
+_RTSP_REQUEST = re.compile(r"\[RTSP\] \[conn ((.+):\d+)\] \[c->s\] ([A-Z_]+) (rtsp\S*)")
+_RTSP_RESPONSE = re.compile(r"\[RTSP\] \[conn (.+:\d+)\] \[s->c\] RTSP/1.0 (\d+ [^\r\n]*)")
 _RTSP_CONN = re.compile(r"\[RTSP\] \[conn ([^\]]+):\d+\] closed: (.*)")
 _RTSP_CREATED = re.compile(r"\[RTSP\] \[session (\w+)\] created by (.+):\d+")
 _RTSP_READING = re.compile(r"\[RTSP\] \[session (\w+)\] is reading from path")
 
 
 class MediaMTX(_ManagedProcess):
-    def __init__(self, cfg: Config, access=None):
+    def __init__(self, cfg: Config, access=None, auth_url: str = ""):
         super().__init__("mediamtx")
         self.cfg = cfg
         self.access = access
+        self.auth_url = auth_url
         self._sessions: dict[str, str] = {}
+        self._request: list[str] | None = None  # pedido RTSP em leitura: [ip, conexao, resumo]
+        self._pending: dict[str, tuple[str, str]] = {}
+        self._steps: set[str] = set()
         self.conf_path = user_runtime_dir() / "mediamtx.yml"
 
     def _pipe_log(self, stream, level=logging.INFO):
@@ -350,14 +322,36 @@ class MediaMTX(_ManagedProcess):
             if not line:
                 continue
             self._track(line)
+            # linhas DEB e suas continuacoes (sem data) podem conter credenciais: nunca vao para o log
+            if not _LOG_START.match(line) or " DEB " in line:
+                continue
             if " INF " in line and "[RTSP] [" in line:
                 log.debug("[mediamtx] %s", line)
             else:
                 self.last_error = line
                 log.log(level, "[mediamtx] %s", line)
 
+    def _trace(self, line: str) -> None:
+        """Resume o diálogo RTSP com o NVR (passo, endereço, transporte e resposta), uma vez cada."""
+        if m := _RTSP_REQUEST.search(line):
+            self._request = [m[2].strip("[]"), m[1], f"{m[3]} {m[4]}"]
+        elif _LOG_START.match(line):
+            self._request = None
+            if (m := _RTSP_RESPONSE.search(line)) and (req := self._pending.pop(m[1], None)):
+                step = f"RTSP de {req[0]}: {req[1]} -> {m[2]}"
+                if req[0] not in ("127.0.0.1", "::1") and step not in self._steps and len(self._steps) < 300:
+                    self._steps.add(step)
+                    log.info(step)
+        elif self._request and line.lower().startswith(("transport:", "user-agent:")):
+            self._request[2] += f" [{line[:120]}]"
+        if self._request:
+            if len(self._pending) > 200:
+                self._pending.clear()
+            self._pending[self._request[1]] = (self._request[0], self._request[2])
+
     def _track(self, line: str) -> None:
         """Converte o log do MediaMTX em registros de acesso (quem leu o vídeo ou foi recusado)."""
+        self._trace(line)
         if not self.access:
             return
         if m := _RTSP_CREATED.search(line):
@@ -370,14 +364,12 @@ class MediaMTX(_ManagedProcess):
                 self.access.record(ip, "VIDEO", "RTSP", True, "recebendo video")
         elif m := _RTSP_CONN.search(line):
             ip, why = m[1].strip("[]"), m[2]
-            if "auth" in why.lower():
-                self.access.record(ip, "VIDEO", "RTSP", False, "usuario ou senha incorretos no RTSP")
-            elif "no stream is available" in why or "no one is publishing" in why:
+            if "no stream is available" in why or "no one is publishing" in why:
                 self.access.record(ip, "VIDEO", "RTSP", False,
-                                   "login correto, mas sem video: nenhum usuario com a tela aberta neste PC")
+                                   "login correto, mas sem imagem neste PC (veja o motivo em Resultado)")
 
     def _spawn(self):
-        self.conf_path.write_text(build_mediamtx_config(self.cfg), encoding="utf-8")
+        self.conf_path.write_text(build_mediamtx_config(self.cfg, self.auth_url), encoding="utf-8")
         exe = find_binary("mediamtx")
         log.info("Iniciando MediaMTX (RTSP na porta %s)", self.cfg.network.rtsp_port)
         return subprocess.Popen([exe, str(self.conf_path)], cwd=str(user_runtime_dir()),
@@ -408,6 +400,7 @@ class FFmpegPublisher(_ManagedProcess):
         self._frames = 0
         self._last_frame = 0.0
         self._stalled = False
+        self._resumed = False
         self._progress = None
         self.state, self.detail = "iniciando", "a captura da tela esta iniciando"
         self.changes: list[str] = []
@@ -479,7 +472,15 @@ class FFmpegPublisher(_ManagedProcess):
 
     def _watch(self, proc) -> None:
         """Derruba um FFmpeg aberto que nao produz imagem; o supervisor inicia outro."""
+        last = time.monotonic()
         while proc.poll() is None and not self._stop.wait(1):
+            now = time.monotonic()
+            if now - last > 30:  # o PC dormiu: o relogio do video saltou
+                self._resumed = True
+                log.info("Computador voltou da suspensao; reiniciando a captura")
+                proc.kill()
+                return
+            last = now
             if time.monotonic() - self._last_frame > STALL_SECONDS:
                 self._stalled = True
                 log.warning("FFmpeg sem gerar imagem ha %.0fs; reiniciando", STALL_SECONDS)
@@ -495,6 +496,10 @@ class FFmpegPublisher(_ManagedProcess):
         text = "\n".join(self._errors).lower()
         useful = [e for e in self._errors if not any(n in e.lower() for n in _NOISE)]
         reason = re.sub(r" @ [0-9a-fx]+", "", useful[0])[:200] if useful else f"o FFmpeg encerrou (codigo {code})"
+        if self._resumed:
+            self._resumed = False
+            self._set_state("iniciando", "o computador voltou da suspensao; a captura esta reiniciando")
+            return 1.0
         if self._stalled:
             reason = f"a captura abriu, mas nao gerou imagem em {STALL_SECONDS:.0f} s" + (f": {reason}" if useful else "")
         elif "failed to capture image" in text:

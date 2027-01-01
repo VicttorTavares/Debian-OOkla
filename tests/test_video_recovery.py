@@ -209,3 +209,23 @@ def test_report_has_no_passwords(tmp_path, monkeypatch):
         text = "".join(z.read(n).decode("utf-8", "replace") for n in z.namelist())
         assert {"service.log", "video.json", "diagnostico.txt", "teste-captura.txt"} <= set(z.namelist())
     assert "SegredoX123" not in text and "fps = 15" in text
+
+
+def test_audio_never_falls_behind_the_clock():
+    """Audio atrasado fazia o FFmpeg segurar o video e a imagem congelar depois de alguns minutos."""
+    from screencam.audio import BLOCK, SAMPLE_RATE, AudioMixer
+    sent, slow = [0], [True]
+
+    def sink(data):
+        sent[0] += len(data) // 4
+        if slow[0]:
+            slow[0] = False
+            time.sleep(1.2)  # PC engasgado
+    m = AudioMixer(False, False, sources=[])
+    m.start()
+    t = time.monotonic()
+    m.set_sink(sink)
+    time.sleep(2)
+    lag = (time.monotonic() - t) - sent[0] / SAMPLE_RATE
+    m.stop()
+    assert abs(lag) < 0.15 + BLOCK / SAMPLE_RATE, f"atraso de {lag:.2f}s"

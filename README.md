@@ -39,7 +39,7 @@ o agente segue a sessão ativa — todos que usam a máquina são gravados.
 | Gatilho por atividade | 1º movimento do mouse ou tecla → `IsMotion=true`. Após N s ocioso → `IsMotion=false` |
 | Eventos | `tns1:RuleEngine/CellMotionDetector/Motion` e `tns1:VideoSource/MotionAlarm` via PullPoint e Notify (push) |
 | Snapshot | `GetSnapshotUri` (JPEG) para miniaturas no NVR |
-| Segurança | WS-UsernameToken (digest), HTTP Digest/Basic; RTSP com usuário/senha |
+| Segurança | WS-UsernameToken (digest), HTTP Digest/Basic; vídeo só para quem fez login ONVIF (mesmo IP) ou informa usuário/senha no RTSP |
 | Senha do NVR | Cifrada no disco com **DPAPI** (escopo de máquina) + `config.ini` só para administradores |
 | Carimbo no vídeo | Computador, usuário, data e hora sobre a imagem (útil como prova) |
 | Gravação local (opcional) | Backup em MKV somente durante a atividade, com retenção por dias/espaço |
@@ -51,7 +51,7 @@ o agente segue a sessão ativa — todos que usam a máquina são gravados.
 
 ## Instalação (administrador)
 
-1. Execute `ScreenCamONVIF-Setup-1.8.0.exe` como administrador.
+1. Execute `ScreenCamONVIF-Setup-1.8.1.exe` como administrador.
 2. No assistente, informe:
    - **nome do dispositivo, usuário e senha** (a senha deve ter **10 caracteres** — exigência
      de gravadores Intelbras/Hikvision —, com confirmação);
@@ -257,7 +257,7 @@ No Windows 10/11 com Python 3.11+:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\build.ps1
-# => installer\Output\ScreenCamONVIF-Setup-1.8.0.exe
+# => installer\Output\ScreenCamONVIF-Setup-1.8.1.exe
 ```
 
 O script baixa o **FFmpeg** (GitHub/BtbN, com gyan.dev como alternativa, repetição e

@@ -317,9 +317,11 @@ class Handler(BaseHTTPRequestHandler):
         http = self.headers.get("Authorization")
         if token is not None and auth.check_ws_token(token, a.username, a.password):
             self.ctx.access.record(ip, "ONVIF", name, True, "login correto")
+            self.ctx.access.logged_in(ip)
             return
         if http and self._http_authorized():
             self.ctx.access.record(ip, "ONVIF", name, True, "login correto")
+            self.ctx.access.logged_in(ip)
             return
         if token is None and not http:
             # primeira chamada sem credenciais: o cliente deve repetir com login

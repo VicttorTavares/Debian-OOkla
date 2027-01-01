@@ -9,6 +9,7 @@ usuário e a pior consequência de uma falsificação é gravar um pouco a mais)
 from __future__ import annotations
 
 import json
+import secrets
 import sys
 import logging
 import threading
@@ -73,10 +74,13 @@ class ControlServer:
     def __init__(self, port: int, token: str, aggregator: ActivityAggregator,
                  status_fn: Callable[[], dict] | None = None, host: str = "127.0.0.1",
                  on_geometry: Callable[[int, int], None] | None = None,
-                 on_video: Callable[[dict], None] | None = None):
+                 on_video: Callable[[dict], None] | None = None,
+                 video_auth: Callable[[dict], bool] | None = None):
         self.token = token
         self.aggregator = aggregator
         self.status_fn = status_fn or (lambda: {})
+        # caminho secreto, diferente do token dos agentes (que o usuario comum enxerga)
+        self.auth_path = f"/video-auth/{secrets.token_hex(16)}"
         srv = self
 
         class H(BaseHTTPRequestHandler):
@@ -106,6 +110,13 @@ class ControlServer:
                     self._json(404, {"error": "not found"})
 
             def do_POST(self):
+                if video_auth and self.path == srv.auth_path:
+                    try:
+                        ok = video_auth(json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0))))
+                    except (ValueError, AttributeError):
+                        ok = False
+                    self._json(200 if ok else 401, {})
+                    return
                 if not self._auth_ok():
                     self._json(403, {"error": "forbidden"})
                     return
@@ -143,6 +154,10 @@ class ControlServer:
     @property
     def port(self) -> int:
         return self.httpd.server_address[1]
+
+    @property
+    def video_auth_url(self) -> str:
+        return f"http://127.0.0.1:{self.port}{self.auth_path}"
 
     def start(self):
         self._started = True

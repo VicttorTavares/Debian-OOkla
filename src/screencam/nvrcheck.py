@@ -82,9 +82,10 @@ def soap(host: str, port: int, path: str, body: str, user: str = "", password: s
         c.close()
 
 
-def _rtsp_request(sock: socket.socket, method: str, url: str, cseq: int, auth: str = "") -> tuple[int, dict, str]:
+def _rtsp_request(sock: socket.socket, method: str, url: str, cseq: int, auth: str = "",
+                  extra: str = "") -> tuple[int, dict, str]:
     req = f"{method} {url} RTSP/1.0\r\nCSeq: {cseq}\r\nUser-Agent: ScreenCam-Teste\r\nAccept: application/sdp\r\n"
-    sock.sendall((req + (f"Authorization: {auth}\r\n" if auth else "") + "\r\n").encode())
+    sock.sendall((req + (f"Authorization: {auth}\r\n" if auth else "") + extra + "\r\n").encode())
     data = b""
     while b"\r\n\r\n" not in data:
         chunk = sock.recv(4096)
@@ -106,7 +107,7 @@ def _rtsp_request(sock: socket.socket, method: str, url: str, cseq: int, auth: s
     return int(lines[0].split()[1]), headers, body.decode("utf-8", "replace")
 
 
-def rtsp_describe(url: str, user: str, password: str, scheme: str = "digest",
+def rtsp_describe(url: str, user: str, password: str, scheme: str = "basic",
                   timeout: float = 8) -> tuple[int, str, bool]:
     """DESCRIBE como o NVR faz. Retorna (status, sdp, servidor_exigiu_login)."""
     u = urlsplit(url)
@@ -121,6 +122,44 @@ def rtsp_describe(url: str, user: str, password: str, scheme: str = "digest",
             "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()
         status, _, body = _rtsp_request(s, "DESCRIBE", url, 2, auth)
         return status, body, True
+
+
+def rtsp_play(url: str, user: str, password: str, timeout: float = 10) -> tuple[str, int]:
+    """Vai até o fim, como o NVR: DESCRIBE, SETUP, PLAY e o primeiro pacote de vídeo.
+
+    Retorna (passo que falhou, status), ou ("", 200) se a imagem chegou."""
+    u = urlsplit(url)
+    basic = "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()
+    with socket.create_connection((u.hostname, u.port or 554), timeout=timeout) as s:
+        auth, st, head, sdp = "", 0, {}, ""
+        for cseq in (1, 2):
+            st, head, sdp = _rtsp_request(s, "DESCRIBE", url, cseq, auth)
+            if st != 401:
+                break
+            auth = basic
+        if st != 200:
+            return "DESCRIBE", st
+        base = head.get("content-base", [url + "/"])[0]
+        track = re.search(r"m=video.*?a=control:(\S+)", sdp, re.S)
+        target = track[1] if track and track[1].startswith("rtsp") else base + (track[1] if track else "")
+        st, head, _ = _rtsp_request(s, "SETUP", target, 3, auth,
+                                    "Transport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n")
+        if st != 200:
+            return "SETUP", st
+        session = head.get("session", [""])[0].split(";")[0]
+        s.sendall(f"PLAY {base} RTSP/1.0\r\nCSeq: 4\r\nSession: {session}\r\n"
+                  f"{f'Authorization: {auth}' + chr(13) + chr(10) if auth else ''}\r\n".encode())
+        data, deadline = b"", time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            chunk = s.recv(65536)
+            if not chunk:
+                break
+            data += chunk
+            if data.startswith(b"RTSP/1.0 ") and not data.startswith(b"RTSP/1.0 200"):
+                return "PLAY", int(data.split()[1])
+            if b"$\x00" in data:
+                return "", 200
+    return "recebimento da imagem", 0
 
 
 def check_camera(host: str, port: int, user: str, password: str, require_video: bool = False,
@@ -184,7 +223,14 @@ def check_camera(host: str, port: int, user: str, password: str, require_video: 
         add(OK, "Login no video (RTSP)", "aceito" if asked else "liberado sem senha (acesso pelo proprio PC)")
         if st == 200 and "m=video" in sdp:
             codec = "H.265" if "H265" in sdp else "H.264" if "H264" in sdp else "codec desconhecido"
-            add(OK, "Video", codec + (" com audio" if "m=audio" in sdp else " sem audio"))
+            try:
+                step, code = rtsp_play(url, user, password)
+            except OSError as exc:
+                step, code = f"recebimento da imagem ({exc})", 0
+            if step:
+                add(FAIL, "Video", f"o login passou, mas falhou em: {step} (codigo {code})")
+            else:
+                add(OK, "Video", codec + (" com audio" if "m=audio" in sdp else " sem audio") + ", imagem recebida")
         else:
             why = reason_fn() if reason_fn else ""
             add(FAIL if require_video else WARN, "Video", "nenhuma imagem sendo transmitida: "

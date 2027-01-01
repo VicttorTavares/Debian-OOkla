@@ -199,8 +199,8 @@ def test_ffmpeg_and_mediamtx_config():
     assert "pipe:0" in cmd and "aac" in cmd
     cfg.audio.codec = "g711"
     assert "pcm_mulaw" in build_ffmpeg_cmd(cfg, geo, "x")
-    yml = build_mediamtx_config(cfg)
-    assert "pass: 'it''s'" in yml and "rtspAddress: :8554" in yml
+    yml = build_mediamtx_config(cfg, "http://127.0.0.1:1/x")
+    assert "it's" not in yml and "authHTTPAddress: http://127.0.0.1:1/x" in yml and "rtspAddress: :8554" in yml
 
 
 def test_activity_monitor_idle_cycle():
@@ -574,7 +574,7 @@ def test_wrong_nvr_ip_does_not_look_like_wrong_password():
     cfg = Config()
     cfg.auth.password = "DezCarac10"
     cfg.network.nvr_ip = "192.168.26.200"
-    assert "192.168.26.200" not in build_mediamtx_config(cfg)
+    assert "192.168.26.200" not in build_mediamtx_config(cfg, "http://x")
 
 
 def test_invalid_nvr_ip_is_cleared():
