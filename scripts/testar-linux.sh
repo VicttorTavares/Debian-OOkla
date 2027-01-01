@@ -26,7 +26,7 @@ video() { screencam-onvif test-camera --require-video; }
 
 passo "Área de trabalho real: LightDM + Xorg + Openbox + PulseAudio"
 apt-get update -q >/dev/null
-apt-get install -y -q lightdm xserver-xorg-core xserver-xorg-video-dummy openbox pulseaudio xdotool x11-xserver-utils ufw >/dev/null || falha apt
+apt-get install -y -q --no-install-recommends lightdm lightdm-gtk-greeter libpam-systemd dbus-x11 pulseaudio-utils xserver-xorg-input-libinput xserver-xorg-core xserver-xorg-video-dummy openbox pulseaudio xdotool x11-xserver-utils ufw >/dev/null || falha apt
 useradd -m -s /bin/bash $U
 cat > /etc/X11/xorg.conf <<X
 Section "Device"
@@ -110,17 +110,23 @@ passo "Só o gravador alcança a câmera (rede separada)"
 ip netns add nvr; ip link add v0 type veth peer name v1 netns nvr
 ip addr add 192.168.25.77/24 dev v0; ip link set v0 up
 ip -n nvr link set v1 up; ip -n nvr addr add $NVR/24 dev v1; ip -n nvr addr add 192.168.25.9/24 dev v1
-porta() { ip netns exec nvr curl -s -o /dev/null --interface "$1" -m 4 "http://192.168.25.77:$2/" ; local c=$?; [ $c -ne 28 ] && [ $c -ne 7 ]; }
-rtsp() { ip netns exec nvr timeout 4 bash -c "exec 3<>/dev/tcp/192.168.25.77/8554" ; }
-porta $NVR 80 || falha "o gravador não alcança a porta 80"
+sleep 2
+abre() {  # abre ORIGEM PORTA: 0 se a conexao TCP e aceita
+    ip netns exec nvr python3 -c "import socket,sys
+s=socket.create_connection(('192.168.25.77',int(sys.argv[2])),4,(sys.argv[1],0))" "$1" "$2" 2>&1 | tail -1 | tee /tmp/erro; [ ! -s /tmp/erro ]
+}
+rede() { nft list table inet screencam_onvif; ip -br addr; ip neigh; ip -n nvr -br addr; ip netns exec nvr ping -c1 -W2 192.168.25.77; nmcli dev 2>/dev/null; ss -ltn; }
+porta() { abre "$@"; }
+rtsp() { abre $NVR 8554; }
+porta $NVR 80 || { falha "o gravador não alcança a porta 80"; rede; }
 porta 192.168.25.9 80 && falha "outro IP alcançou a câmera"
-rtsp || falha "o gravador não alcança o vídeo"
-ok "192.168.25.200 entra; 192.168.25.9 não"
+rtsp || { falha "o gravador não alcança o vídeo"; rede; }
+porta 192.168.25.9 8554 && falha "outro IP alcançou o vídeo"
 
 passo "Com o ufw ligado, as portas são abertas para o gravador"
 ufw --force enable; echo $S2 | screencam-onvif configure --password-stdin --codec h264 || falha configure
 ufw status | grep "$NVR" || falha "regras do ufw"
-porta $NVR 80 || falha "ufw bloqueou o gravador"
+porta $NVR 80 || { falha "ufw bloqueou o gravador"; rede; iptables -L ufw-user-input -nv; }
 rtsp || falha "ufw bloqueou o vídeo"
 
 passo "Atualização por cima mantém a configuração"
